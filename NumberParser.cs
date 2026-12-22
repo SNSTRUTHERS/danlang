@@ -358,6 +358,7 @@ public class NumberParser {
                 // a decimal number: an integer, or a fixed one (1.5)
                 if (!Regex.IsMatch(s, @"^[0-9]+(\.[0-9]+)?$")) return null;
                 var splits = s.Split('.');
+                Limits.Bits(s.Length * 3.4);
                 v = splits.Length > 1 ? new Fix(BigInteger.Parse(splits[0] + splits[1]), splits[1].Length)
                     : new Int(BigInteger.Parse(splits[0]));
             }

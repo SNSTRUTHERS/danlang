@@ -54,12 +54,16 @@ public class Num : IComparable<Num>, IComparable<BigInteger>, IComparable<long> 
     public static Num operator-(Num n, BigInteger m) => n - (Num)new Int(m);
 
     public static Num operator*(Num n, Num m) {
-        if (n.GetType() == typeof(Int) && m.GetType() == typeof(Int)) return new Int(((Int)n).num * ((Int)m).num);
+        if (n.GetType() == typeof(Int) && m.GetType() == typeof(Int)) {
+            Limits.Number(((Int)n).num, ((Int)m).num);
+            return new Int(((Int)n).num * ((Int)m).num);
+        }
         if (n is Comp || m is Comp) return Comp.Mul(Comp.Of(n), Comp.Of(m));
         if (n is Rat || m is Rat) return Norm(Rat.ToRat(n) * Rat.ToRat(m));
         if (n is Fix || m is Fix) {
             var f = Fix.Of((Int)n);
             var g = Fix.Of((Int)m);
+            Limits.Number(f.num, g.num);
             return new Fix(f.num * g.num, f.dec + g.dec);
         }
         return new Int(((Int)n).num * ((Int)m).num);
@@ -310,6 +314,7 @@ public class Rat : Int {
     }
 
     public static Rat operator*(Rat r1, Int r2) {
+        Limits.Number(r1.num, r2.num);
         return new Rat(r1.num * r2.num, r1.den);
     }
 
@@ -318,6 +323,8 @@ public class Rat : Int {
     }
 
     public static Rat operator*(Rat r1, Rat r2) {
+        Limits.Number(r1.num, r2.num);
+        Limits.Number(r1.den, r2.den);
         return new Rat(r1.num * r2.num, r1.den * r2.den);
     }
 

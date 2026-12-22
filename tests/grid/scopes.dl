@@ -1,0 +1,187 @@
+; scopes.dl - (new-scope names [options]): a closed scope, its globals only the names it's given; and its limits
+
+; ---- What it is: a function that runs code in it, or calls a function there
+(def {small} (new-scope {+ - * def fun fn if while eval join take list}))
+(check (small {(+ 1 2)}) 3)
+(check (small {(def {x} 5) (* x x)}) 25)                    ; (each expression in turn, as load has a file's)
+(check (small {(+ x 1)}) 6)                                 ; (its globals stay)
+(check (small (read "(def {y} 7) (+ x y)")) 12)
+(check (small {}) NIL)
+(check (small {42}) 42)
+(def {sq} (small {(fn {n} {* n n})}))
+(check (small sq 9) 81)                                     ; (a function called there, with values)
+(check (sq 9) 81)
+(check-error (small 5) "A scope runs a list of expressions, or a function with its arguments")
+
+; ---- Its globals are its own
+(def {outside} 1)
+(check-error (small {outside}) "Unbound Symbol 'outside'")
+(check (do (small {(def {outside} 2)}) outside) 1)
+(check (do (small {(fun {map f l} {list f l})}) (map 1+ {1 2})) {2 3})
+(check-error (small {(set! {test-count} 0)}) "Unbound Symbol 'set!'")
+(def {other} (new-scope {+ def}))
+(check-error (other {x}) "Unbound Symbol 'x'")
+
+; ---- Names with values of their own
+(def {told} NIL)
+(def {given} (new-scope {+ {tell (fn {s} {def {told} s})} {seven (+ 3 4)}}))
+(check (do (given {(tell (+ seven 1))}) told) 8)
+(check-error (new-scope {+ nosuchname}) "Unbound Symbol 'nosuchname'")
+(fun {our-add a b} {+ a b test-count})
+(check (> ((new-scope {our-add}) {(our-add 1 2)}) 3) T)
+(check-error (new-scope {{odd (fst {x})}}) "'new-scope': odd: Code can't pass into a scope or out of it: x")
+(check-error (new-scope 5) "'new-scope' expects a list of names")
+(check-error (new-scope {5}) "'new-scope' expects names, or {name value}")
+
+; ---- The library in it: a copy of its own, its code run there
+(def {names} {+ - * / def set set! fun fn if do let and or while each dotimes eval read list cons join head tail take drop
+  len nth fst snd last map filter foldl min max sum neq eq cmp not zero? one? == >= <= < > abs truncate to-fixed num?
+  int? neg? pos? reverse sort subset item-at str-split str-join index-of substring repr try error defined? 1+ 1-
+  hash-create hash-put hash-get gensym nil? elem? in? range str-repeat hash-clone})
+(def {full} (new-scope names #({{:library T}})))
+(check (full {(unpack + {1 2 3})}) 6)
+(check (full {(cond {NIL 1} {T 2})}) 2)
+(check (full {(case 3 {1 :a} {3 :b})}) :b)
+(check (full {(zip {1 2} {3 4})}) {{1 3} {2 4}})
+(check (full {(minimum {3 1 2})}) 1)
+(check-error (new-scope {+} #({{:library T}})))             ; (the library needs more than that)
+(check-error (new-scope {+} #({{:nosuch T}})) "'new-scope': there's no option :nosuch")
+
+; ---- Nothing not given it can be reached
+(def {blocked} (fexpr {x} {eq (error-message (eval x)) "Unbound Symbol 'remove'"}))
+(check (blocked (full {(remove "x")})) T)
+(check (blocked (full {(eval (fst (read "(remove \"x\")")))})) T)
+(check (blocked (full {(unpack + (fst (read "{(remove \"x\")}")))})) T)     ; (unpack evals the list's items)
+(check (blocked (full {(ghost remove "x")})) T)
+(check (blocked (full {(repeat 1 {remove "x"})})) T)
+(check (blocked (full {(minimum (fst (read "{(remove \"x\") 1}")))})) T)
+(check (blocked (full {(?? NIL (remove "x"))})) T)
+(check (blocked (full {(cond {T (remove "x")})})) T)
+(check (blocked (full {(case 1 {1 (remove "x")})})) T)
+(check-error (full {$HOME}) "Unbound Symbol 'env'")
+(check-error (full {(use "dice")}) "Unbound Symbol 'load'")
+
+; ---- A list from outside remembers the scope it was written in: code joined to one still runs inside
+(def {ours} {1 2 3})
+(def {took} (full {(fn {l} {eval (join (take 0 l) (fst (read "{remove \"x\"}")))})}))
+(check (blocked (full took ours)) T)
+(check (blocked (full took [1 2])) T)
+(check (blocked (took ours)) T)
+(def {took-each} (full {(fn {l} {repeat 1 (join (take 0 l) (fst (read "{remove \"x\"}")))})}))
+(check (blocked (full took-each ours)) T)
+(def {took-cond} (full {(fn {l} {cond (join (take 0 l) (fst (read "{T (remove \"x\")}")))})}))
+(check (blocked (full took-cond ours)) T)
+(def {took-let} (full {(fn {l} {let {{q (join (take 0 l) (fst (read "{remove \"x\"}")))}} (eval q)})}))
+(check (blocked (full took-let ours)) T)
+(def {handed} (new-scope {+ eval join take read fst fn {give (fn {} {[1 2 3]})}}))
+(check (blocked (handed {(eval (join (take 0 (give)) (fst (read "{remove \"x\"}"))))})) T)
+
+; ... and code from inside doesn't come out
+(check-error (full {{remove "x"}}) "Code can't pass into a scope or out of it: remove")
+
+; ---- exit is the program's, not a scope's
+(check-error (full {(exit 3)}) "'exit': not allowed here")
+(check-error ((full {(fn {} {exit 3})})) "'exit': not allowed here")
+(check (full {exit}) NIL)
+
+; ---- The limits: a time and a memory for each run; try can't go on past one
+(def {timed} (new-scope names #({{:library T} {:ms 200}})))
+(def {quickly} (fexpr {x} {do
+  =(from (clock))
+  =(m (try (do (eval x) "ended") {list &err &code}))
+  [(< (- (clock) from) 5) m]
+}))
+(def {over} {T {"Out of time: more than 200 ms" :time}})
+(check (quickly (timed {(while T 1)})) over)
+(check (quickly (timed {(fun {f} {f}) (f)})) over)                          ; (a tail call's loop)
+(check (quickly (timed {(while T (try (while T 1)))})) over)
+(check (quickly (timed {(fun {g} {do (try (while T 1)) (g)}) (g)})) over)
+(check (quickly (timed {(try (while T 1) {while T 1})})) over)
+(check (quickly (timed {(each {x (range 1000000)} (each {y (range 1000000)} (+ x y)))})) over)
+(check (timed {(+ 1 2)}) 3)                                                 ; (a run after one is as it was)
+(def {forever} (timed {(fn {} {while T 1})}))
+(check (quickly (timed forever)) over)
+(check (do (sleep 0.3) (timed {(+ 1 2)})) 3)
+; one inside another: the first's time is all there is
+(def {outer} (new-scope {while try + {in (fn {} {timed forever})}} #({{:ms 100}})))
+(check (quickly (outer {(while T (try (in)))})) {T {"Out of time: more than 100 ms" :time}})
+
+(fun {spacey} {new-scope names #({{:library T} {:ms 20000} {:mb 32}})})
+(def {full-up} {T {"Out of memory: more than 32 MB" :nomem}})
+(check (quickly ((spacey) {(def {l} (range 1000)) (while T (def {l} (join l l)))})) full-up)
+(check (quickly ((spacey) {(def {s} "0123456789") (while T (def {s} (str-join [s s])))})) full-up)
+(check ((spacey) {(def {n} 0) (while (< n 10000) (def {k} (range 1000)) (def {n} (+ n 1))) n}) 10000)    ; (garbage isn't counted)
+
+; ... inside one long call too: a value printed, compared or copied, and text read, that would never end
+(def {twice} (timed {(def {l} {1}) (dotimes {i 60} (def {l} [l l])) (def {m} {1}) (dotimes {i 60} (def {m} [m m])) NIL}))
+(check (quickly (timed {(repr l)})) over)
+(check (quickly (timed {(eq l m)})) over)
+(check (quickly (timed {(cmp l m)})) over)
+(check (quickly (timed {(def {h} #()) (dotimes {i 60} (def {h} #([{:a h} {:b h}]))) (hash-clone h)})) over)
+(check (quickly (timed {(read (str-repeat "(a) " 5000000))})) over)
+
+; ---- What passes between a scope and the program is data and functions, never code: the program's own code might run it
+(def {got ran} NIL NIL)
+(def {page} (new-scope {+ def fn fst list join eval read while fexpr hash-create hash-put {give (fn {x} {cond {T (def {got} x)}})} {ask (fn {f x} {f x})}
+  {facts #({{:a 1} {:b {1 2}}})}} #({{:ms 200}})))
+(def {no-code} "Code can't pass into a scope or out of it: ")
+(check-error (page {(give (fst {(def {ran} T)}))}) (+ no-code "(def {ran} T)"))
+(check-error (page {(give {1 {2 x}})}) (+ no-code "x"))
+(check-error (page {(give #({{:a {(ran)}}}))}) (+ no-code "(ran)"))
+(check-error (page {(fst {(def {ran} T)})}) (+ no-code "(def {ran} T)"))
+(check-error (page {(list 1 (fst {x}))}) (+ no-code "x"))
+(check-error (page (fn {x} {x}) {a}) (+ no-code "a"))
+(check-error (page {(ask (fexpr {x} {x}) 1)}) "An fexpr can't pass into a scope or out of it")
+(check ran NIL)
+(page {(give {1 "a" :b \c {2.5 1/3}})})
+(check got {1 "a" :b \c {2.5 1/3}})
+; ... a hash a copy, both ways
+(page {(hash-put facts {:c 3})})
+(def {theirs} (page {facts}))
+(check theirs #({{:a 1} {:b {1 2}} {:c 3}}))
+(hash-put theirs {:d 4})
+(check (page {facts}) #({{:a 1} {:b {1 2}} {:c 3}}))
+; ... a function runs where it was made, by whoever it's called: the scope's in the scope, and within its limits
+(page {(def {n} 5) (def {add} (fn {x} {+ x n}))})
+(check ((page {add}) 3) 8)
+(check (page {(ask add 4)}) 9)
+(check (page {((ask (fn {x} {add}) 1) 1)}) 6)
+(def {run-it} (page {eval}))
+(check-error (run-it {(def {ran} T)}) (+ no-code "(def {ran} T)"))
+(def {forever} (page {(fn {x} {while T})}))
+(check-error (forever 1) "Out of time: more than 200 ms")
+(check ran NIL)
+
+; ---- A value with no end: an error, not a crash (outside a scope too)
+(def {deep} "Too deep: a value nested more than 200000 deep")
+(def {h} #()) (hash-put h {:me h})
+(def {g} #()) (hash-put g {:me g})
+(check-error (repr h) deep)
+(check-error (eq h g) deep)
+(check-error (hash-clone h) deep)
+(check (eq h h) T)
+(check (eq (str-upper "ok") "OK") T)
+(def {nest} (new-scope {hash-get {h #({{:in #({{:x 1}})}})}}))
+(check (hash-get (nest {(hash-get h :in)}) :x) 1)
+
+; ---- One built-in's work, that the limits couldn't stop: what's too big isn't begun
+(def {big} (new-scope {* pow shl fib range str-repeat str-pad-left str-join str-replace val buffer hex dotimes def len fst read} #({{:ms 5000} {:mb 32}})))
+(def {bits mem} "Out of range: a number of more than 1048576 bits" "Out of memory: more than 32 MB")
+(check-error (big {(pow 9 (pow 9 9))}) bits)
+(check-error (big {(def {x} 3) (dotimes {i 40} (def {x} (* x x))) x}) bits)
+(check-error (big {(def {x} 1/3) (dotimes {i 40} (def {x} (* x x))) x}) bits)
+(check-error (big {(def {x} 1.1) (dotimes {i 40} (def {x} (* x x))) x}) bits)
+(check-error (big {(shl 1 2000000000)}) bits)
+(check-error (big {(fib 100000000)}) bits)
+(check-error (big {(val (str-repeat "9" 1000000))}) bits)
+(check-error (big {(fst (read (str-repeat "9" 1000000)))}) bits)
+(check-error (big {(str-repeat "abcd" 100000000)}) mem)
+(check-error (big {(str-pad-left "" 100000000)}) mem)
+(check-error (big {(hex 1 100000000)}) mem)
+(check-error (big {(buffer 100000000)}) mem)
+(check-error (big {(def {s} (str-repeat "a" 100000)) (str-replace s "a" s)}) mem)
+(check-error (big {(str-join (range 100000) (str-repeat "a" 10000))}) mem)
+(check (len (big {(str-repeat "abcd" 100000)})) 400000)
+(check (big {(* 12345678901234567890 98765432109876543210)}) (* 12345678901234567890 98765432109876543210))
+(check (len (hex 1 1000)) 1000)
+(check (hex -255 4) "-00FF")

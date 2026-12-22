@@ -1,0 +1,35 @@
+; demo.dl - the demonstration site (grid/serve.dl), read with the text browser (grid/surf.dl)
+(use "talk")
+(def {top} (+ grid-dir "../../grid/"))
+(def {dir} (format "{}/demo-{}" (or $TEMP $TMPDIR "/tmp") (pid)))
+(mkdir dir)
+(def {port} (+ 20000 (random 20000)))
+(def {server} (spawn "danlang" (+ top "serve.dl") (to-str port) "-q"))
+(def {tries} 0)
+(while (and (< tries 50) (nil? (try (do (close (dial "localhost" port)) T) NIL))) (def {tries} (+ tries 1)) (sleep 1/10))
+
+; What the browser shows, told these lines, has these in turn
+(fun {told where lines wants} {do
+  (write-file (+ dir "/do") (str-join (map (fn {l} {+ l "\n"}) lines)))
+  (def {args} ["surf.dl" (format "grid!localhost:{}{}" port where) "-" (+ dir "/do")])
+  =(seen (output-of (load (+ top "surf.dl"))))
+  (each {w wants} (do
+    =(i (index-of seen w))
+    (check [w (>= i 0)] [w T])
+    (if (>= i 0) (set! {seen} (substring seen (+ i (len w)))))))})
+(told "/" {"1 Dan" "2" "7" "q"} {"Hello, grid" "What's your name?: [Dan][1]" "Hello, Dan" "About[7]: a text file" "as Dylan Beattie told it"})
+(told "/arc.idml" {"1 this" "2" "1" "q"} {"Something: [this][1]" "<click here>[1]" "you said: this"})
+(told "/guess.idml" {"1 none" "2" "1 0" "2" "1 101" "2" "b" "1 -1" "2" "q"} {"I'm thinking of one." "That isn't a number." "0 is too low." "That was 2." "101 is too high." "That was 3."
+  "-1 is too low." "That was 3."})
+(told "/clock.idml" {"1" "1" "1" "q"} {"None yet" "1 so far" "2 so far" "that's three, in"})
+(told "/notes.idml" {"2 A test's note" "3" "2" "q"} {"The first one.\n<delete>[1]" "Your note: [A test's note][2]" "A test's note\n<delete>[2]" "The first one.\n<delete>[1]\n\nYour note"})
+(check (len (ls (+ top "site/notes"))) 1)
+; ... and typed at, a key at a time, a mistake rubbed out: by hand it reads keys, not lines
+(write-file (+ dir "/do") "g /about.txt\rb\r1 Dax\bn\rq\r")
+(def {seen} (sh-out (format "danlang \"{}surf.dl\" grid!localhost:{}/ < \"{}/do\"" top port dir)))
+(each {w {"Hello, grid" "as Dylan Beattie told it" "Hello, grid" "What's your name?: [Dan][1]"}} (do
+  =(i (index-of seen w))
+  (check [w (>= i 0)] [w T])
+  (if (>= i 0) (def {seen} (substring seen (+ i (len w)))))))
+(kill server) (def {server} NIL)
+(remove (+ dir "/do")) (remove dir)

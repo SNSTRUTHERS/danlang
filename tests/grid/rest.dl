@@ -1,0 +1,157 @@
+; rest.dl - prompt and pause: a run stopped part-way, and the rest of it a function (a continuation)
+
+; ---- (prompt body...) runs its body; (pause f) in it stops there, and f, given the rest, says what the prompt gives
+(check (prompt) NIL)
+(check (prompt 1 (+ 1 1)) 2)
+(check (prompt (+ 1 (pause (fn {k} {:stopped})))) :stopped)
+(check (prompt (+ 1 (pause (fn {k} {k 10})))) 11)
+(check (prompt (+ 1 (pause (fn {k} {+ (k 10) (k 20)})))) 32)
+(def {later} NIL)
+(fun {stop what} {pause (fn {k} {do (def {later} k) what})})
+(check (prompt (* 2 (+ 1 (stop :asked)))) :asked)
+(check (later 4) 10)
+(check (later 5) 12)                                    ; (as often as it's wanted)
+(check (map later {1 2 3}) {4 6 8})
+(check-error (pause (fn {k} {k 1})) "'pause': there's no prompt round it, or a built-in is calling the function it's in")
+(check-error (prompt (sort {3 1 2} (fn {a b} {stop 1})))
+  "'pause': there's no prompt round it, or a built-in is calling the function it's in")
+(check-error (prompt (pause 5)) "'pause' expects a function")
+
+; ---- Anywhere in a run: in calls of calls, arguments half done, and every form
+(fun {ask what} {pause (fn {k} {[what k]})})
+; (what a run asks, answered in turn: its questions, and its end)
+(fun {run-with body replies} {do
+  =({r asked} (prompt (body)) NIL)
+  (while (and (qexpr? r) (eq (len r) 2) (function? (snd r)))
+    =(asked (cons (fst r) asked))
+    =(k (snd r))
+    =(reply (fst replies))
+    =(replies (tail replies))
+    =(r (k reply)))
+  [(reverse asked) r]})
+(check (run-with (fn {} {list (ask :a) (ask :b) (ask :c)}) {1 2 3}) {{:a :b :c} {1 2 3}})
+(fun {deep n} {if (zero? n) (ask :deep) (+ 1 (deep (- n 1)))})
+(check (run-with (fn {} {deep 5000}) {7}) {{:deep} 5007})
+(check (run-with (fn {} {if (ask :yes?) (ask :then) :else}) {T 5}) {{:yes? :then} 5})
+(check (run-with (fn {} {if (ask :yes?) (ask :then) :else}) {NIL}) {{:yes?} :else})
+(check (run-with (fn {} {and (ask 1) (ask 2) (ask 3)}) {T NIL}) {{1 2} NIL})
+(check (run-with (fn {} {or (ask 1) (ask 2) (ask 3)}) {NIL 8}) {{1 2} 8})
+(check (run-with (fn {} {do =(x (ask :x)) =({y z} (ask :y) (ask :z)) [x y z]}) {1 2 3}) {{:x :y :z} {1 2 3}})
+(check (run-with (fn {} {let {{a (ask :a)} {b (+ a (ask :b))}} (ask b) (* a b)}) {2 3 0}) {{:a :b 5} 10})
+(check (run-with (fn {} {do =(n 0) (while (ask n) =(n (+ n 1))) n}) {T T NIL}) {{0 1 2} 2})
+(check (run-with (fn {} {do =(sum 0) (each {x {1 2 3}} (set! {sum} (+ sum (* x (ask x))))) sum}) {10 100 1000}) {{1 2 3} 3210})
+(check (run-with (fn {} {do =(sum 0) (dotimes {i 3} (set! {sum} (+ sum (ask i)))) sum}) {1 2 3}) {{0 1 2} 6})
+(check (run-with (fn {} {do =(got NIL) (each (fn {x} {set! {got} (cons (ask x) got)}) {7 8}) got}) {1 2}) {{7 8} {2 1}})
+(check (run-with (fn {} {map (fn {x} {ask x}) {1 2 3}}) {4 5 6}) {{1 2 3} {4 5 6}})
+(check (run-with (fn {} {filter (fn {x} {ask x}) {1 2 3}}) {T NIL T}) {{1 2 3} {1 3}})
+(check (run-with (fn {} {foldl (fn {a x} {+ a (ask x)}) 0 {1 2}}) {4 5}) {{1 2} 9})
+(check (run-with (fn {} {find (fn {x} {ask x}) {1 2 3}}) {NIL T}) {{1 2} 2})
+(check (run-with (fn {} {cond {(ask 1) :one} {(ask 2) (ask 3)}}) {NIL T 9}) {{1 2 3} 9})
+(check (run-with (fn {} {case (ask 1) {5 :five} {6 (ask 2)}}) {6 0}) {{1 2} 0})
+(check (run-with (fn {} {<=> (ask 1) {< :less} {(ask 2)}}) {5 6}) {{1 2} 6})
+(check (run-with (fn {} {eval (ask 1)}) {{+ 1 2}}) {{1} 3})
+(check (run-with (fn {} {unpack + [1 (ask 1)]}) {2}) {{1} 3})
+(check (run-with (fn {} {(ask :f) (ask :x)}) [1+ 5]) {{:f :x} 6})
+(check (run-with (fn {} {#({{:a 1} {:b 2}}) (ask :key)}) {:b}) {{:key} 2})
+
+(check (prompt (list 1 (any? (fn {x} {pause (fn {k} {[(k NIL) (k T)]})}) {1}))) {{1 NIL} {1 T}})
+(check (run-with (fn {} {foldr (fn {x a} {+ a (ask x)}) "" {1 2}}) {"b" "a"}) {{2 1} "ba"})
+(check (run-with (fn {} {all? (fn {x} {ask x}) {1 2 3}}) {T NIL}) {{1 2} NIL})
+(check (run-with (fn {} {count (fn {x} {ask x}) {1 2 3}}) {T NIL T}) {{1 2 3} 2})
+; an error given for an answer is one there, for try to catch, or the run's end
+(check ((snd (prompt (try (+ 1 (ask 1)) &err))) (error "lost")) "lost")
+(check-error ((snd (prompt (+ 1 (ask 1)))) (error "lost")) "lost")
+(check (run-with (fn {} {try (error "x") (+ (ask &err) 1)}) {5}) {{"x"} 6})
+(check-error (prompt (+ 1 (pause (fn {k} {error "no"})))) "no")
+
+; a prompt in a prompt, and a run's rest called in another's
+(check (prompt (+ 1 (prompt (+ 10 (pause (fn {k} {100})))))) 101)
+(def {plus-ten} (snd (prompt (+ 10 (ask 1)))))
+(check (prompt (* 2 (plus-ten (pause (fn {k} {k 1}))))) 22)
+
+; variables are the run's own, as a function's are: shared by its rests
+(def {tally} (snd (prompt (let {{n 0}} (ask 1) (set! {n} (+ n 1)) n))))
+(check [(tally 0) (tally 0)] {1 2})
+
+; ---- As text: sent, or kept, and gone on with somewhere else, any number of times
+(def {away} (new-scope {+ * - < list if fst snd cons reverse zero? while set set! each let do eval pause fun fn def map}
+  #({{:ms 500}})))
+(away {(fun {ask what} {pause (fn {k} {[what k]})})})
+(fun {over k v} {(thaw (freeze k) away) v})
+(check (over (snd (prompt (+ 1 (* 2 (ask 1))))) 10) 21)
+(check (over plus-ten 5) 15)
+(check (starts-with? (freeze plus-ten) "(run ") T)
+; ... with its variables, those its functions share still shared
+(fun {story} {let {do
+  =(name (ask :name))
+  =({n seen} 0 NIL)
+  =(add (fn {x} {do (set! {n} (+ n x)) (set! {seen} (cons x seen))}))
+  (add (ask :one))
+  (each {q {:two :three}} (add (ask q)))
+  [name n (reverse seen)]}})
+(fun {sent-each-time r replies} {if (function? (snd r)) (sent-each-time (over (snd r) (fst replies)) (tail replies)) r})
+(check (sent-each-time (prompt (story)) {"Dan" 1 2 3}) {"Dan" 6 {1 2 3}})
+; ... as they were when it was sent: gone back to, it starts there again
+(def {first} (freeze (snd (over (snd (prompt (story))) "Dan"))))
+(fun {rest-of text replies} {sent-each-time ((thaw text away) (fst replies)) (tail replies)})
+(check (rest-of first {1 2 3}) {"Dan" 6 {1 2 3}})
+(check (rest-of first {5 5 5}) {"Dan" 15 {5 5 5}})
+(check (rest-of first {1 2 3}) {"Dan" 6 {1 2 3}})
+; ... in a function of the list's, a hash that's shared, and code that's a value
+(check (sent-each-time (prompt (map (fn {x} {+ x (ask x)}) {1 2 3})) {10 20 30}) {11 22 33})
+(def {away2} (new-scope {hash-put hash-get do pause list} #({{:ms 500}})))
+(def {k} (snd (prompt (let {do =(h #({{:a 1}})) =(same h) (ask 1) (hash-put same {:a 2}) (hash-get h :a)}))))
+(check ((thaw (freeze k) away2) 0) 2)
+(def {k} (snd (prompt (let {do =(code {+ 1 2}) (ask 1) (eval code)}))))
+(check (over k 0) 3)
+; ... only into a scope, and with only what the scope has
+(check-error (thaw (freeze plus-ten)) (+ "'thaw': there's code in it, and no scope to put it in: " (freeze plus-ten)))
+(check-error ((thaw (freeze plus-ten) (new-scope {*})) 1) "Unbound Symbol '+'")
+(check-error (freeze (snd (prompt (let {do =(b (buffer 2)) (ask 1) (len b)})))) "'freeze': a buffer can't be sent")
+(check-error ((thaw (freeze (snd (prompt (do (ask 1) (while T))))) away) 1) "Out of time: more than 500 ms")
+; ... what the scope was given is there by name: the one it's thawed into has its own
+(def {greeter} (new-scope {prompt pause fn list + {hello (fn {x} {+ "Hello, " x})}} #({{:ms 500}})))
+(def {texan} (new-scope {pause fn list + {hello (fn {x} {+ "Howdy, " x})}} #({{:ms 500}})))
+(def {k} (greeter {(prompt (hello (pause (fn {k} {k}))))}))
+(check (k "Dan") "Hello, Dan")
+(check ((thaw (freeze k) greeter) "Dan") "Hello, Dan")
+(check ((thaw (freeze k) texan) "Dan") "Howdy, Dan")
+; ... and nonsense is an error
+(def {no-run} "'thaw': it isn't a run that was frozen")
+(each {bad {
+    "(run)" "(run 1 2)" "(run NIL)" "(run NIL NIL NIL)" "(run NIL {5})" "(run NIL {{:call 1 0 0}})"
+    "(run {(code + 1)} {{:call 1 0 5}})" "(run {(code + 1)} {{:call 1 0 1}})" "(run {(code + 1)} {{:call 1 7 0}})"
+    "(run {(code + 1)} {{:call 1 0 -1}})" "(run {(code + 1)} {{:none 1 0 0}})" "(run {(code + 1)} {{:prompt 1 0 0}})"
+    "(run {(code + 1)} {{:call 1 1 0}})" "(run {(env 1 T)} NIL)" "(run {(env 2 T) (env 0 T)} NIL)" "(run {(env 0 5)} NIL)"
+    "(run {(env 0 T {a})} NIL)" "(run {(env 0 T {5 5})} NIL)" "(run {(env 0 T {a b})} NIL)" "(run {(hash {1})} NIL)"
+    "(run {(env 0 T {a (at 1)})} NIL)" "(run {(env 0 T {a (fun {x} 1 0)})} NIL)" "(run {(env 0 T {a (list 1)})} NIL)"
+    "(run {(code (\"value\" (in 0 1)))} {{:do 1 0 0}})" "(run {(code each {x} 1)} {{:each 1 0 1}})"
+    "(run {(code each {x {1}} 1)} {{:each 1 0 3 {1} NIL 0}})" "(run {(code each {x {1}} 1)} {{:each 1 0 3 5 NIL 0}})"
+    "(run {(code map)} {{:over 1 0 0 5 {1} NIL}})" "(run {(code sort)} {{:over 1 0 0 (the +) {1} NIL}})"
+    "(run {(code let {a} 1)} {{:let 1 0 0}})" "(run {(code def x 1)} {{:def 1 0 2 \"load\" {(sym x)}}})"}}
+  (check-error (thaw bad away) no-run))
+(check-error (thaw "(run {(env 0 T {a (the print)})} NIL)" away) "Unbound Symbol 'print'")
+(check ((thaw "(run NIL NIL)" away) 5) 5)
+
+; ---- In a closed scope: its limits, and no way out by it
+(def {shut} (new-scope {prompt pause map each eval fn fun + - if zero? sort while try list} #({{:ms 500}})))
+(check-error (shut {(prompt (map (fn {x} {eval x}) {{print "out"}}))}) "Unbound Symbol 'print'")
+(check-error (shut {(prompt (each (fn {x} {eval x}) {{print "out"}}))}) "Unbound Symbol 'print'")
+(check-error (shut {(prompt (while T))}) "Out of time: more than 500 ms")
+(check-error (shut {(prompt (try (while T) 1))}) "Out of time: more than 500 ms")
+(fun {down n} {+ 1 (down n)})
+(check-error (prompt (down 1)) "Too deep: more than 300000 steps waiting")
+(shut {(fun {down n} {+ 1 (down n)})})
+(check-error (shut {(prompt (down 1))}))
+; ... a prompt in what a built-in calls, in a prompt, and so on: an error too, not a crash
+(shut {(fun {into} {prompt (sort {2 1} (fn {a b} {into}))})})
+(check-error (shut {(into)}))
+
+; ---- Sealed: text that's come back as it was given, or it's an error (a snapshot is code: whoever has it could change it)
+(def {key} (new-key))
+(def {sealed} (seal "some text" key))
+(check (unseal sealed key) "some text")
+(check-error (unseal (str-replace sealed "some" "same") key) "'unseal': it isn't as it was sealed")
+(check-error (unseal sealed (new-key)) "'unseal': it isn't as it was sealed")
+(check-error (unseal "some text" key) "'unseal': it isn't as it was sealed")
+(check-error (unseal "" key) "'unseal': it isn't as it was sealed")

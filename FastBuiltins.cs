@@ -49,7 +49,7 @@ public partial class Builtins
         }
         e.Get("+").SetFastN(x => IntsN(x, 0, (p, q) => p + q));
         e.Get("-").SetFastN(x => IntsN(x, 0, (p, q) => p - q, true));
-        e.Get("*").SetFastN(x => IntsN(x, 1, (p, q) => p * q));
+        e.Get("*").SetFastN(x => IntsN(x, 1, Limits.Times));
         e.Get("bit-and").SetFastN(x => x.Length == 0 ? null : IntsN(x, 0, (p, q) => p & q));
         e.Get("bit-or").SetFastN(x => x.Length == 0 ? null : IntsN(x, 0, (p, q) => p | q));
         e.Get("bit-xor").SetFastN(x => x.Length == 0 ? null : IntsN(x, 0, (p, q) => p ^ q));
@@ -64,7 +64,7 @@ public partial class Builtins
         Fast(e, "+", null, (x, y) => (Longs(x, y, out var a, out var b) ? AddL(a, b) : null) ?? (Ints(x, y, out var p, out var q) ? LVal.Number(p + q) : null));
         Fast(e, "-", x => PlainInt(x) is BigInteger p ? LVal.Number(-p) : null,
             (x, y) => (Longs(x, y, out var a, out var b) ? SubL(a, b) : null) ?? (Ints(x, y, out var p, out var q) ? LVal.Number(p - q) : null));
-        Fast(e, "*", null, (x, y) => (Longs(x, y, out var a, out var b) ? MulL(a, b) : null) ?? (Ints(x, y, out var p, out var q) ? LVal.Number(p * q) : null));
+        Fast(e, "*", null, (x, y) => (Longs(x, y, out var a, out var b) ? MulL(a, b) : null) ?? (Ints(x, y, out var p, out var q) ? LVal.Number(Limits.Times(p, q)) : null));
         Fast(e, "1+", x => (x.IsSmallInt(out var a) ? AddL(a, 1) : null) ?? (PlainInt(x) is BigInteger p ? LVal.Number(p + 1) : null));
         Fast(e, "1-", x => (x.IsSmallInt(out var a) ? SubL(a, 1) : null) ?? (PlainInt(x) is BigInteger p ? LVal.Number(p - 1) : null));
         Fast(e, "<", null, (x, y) => LVal.Bool(Longs(x, y, out var a, out var b) ? a < b : x.CompareTo(y) < 0));
@@ -89,7 +89,7 @@ public partial class Builtins
         Fast(e, "bit-xor", x => PlainInt(x) is BigInteger ? x : null, (x, y) => Longs(x, y, out var a, out var b) ? LVal.Number(a ^ b) : Ints(x, y, out var p, out var q) ? LVal.Number(p ^ q) : null);
         Fast(e, "bit-not", x => PlainInt(x) is BigInteger p ? LVal.Number(-p - 1) : null);
         Fast(e, "shl", null, (x, y) => Longs(x, y, out var a, out var b) && b >= 0 && b < 63 && ((a << (int)b) >> (int)b) == a ? LVal.Number(a << (int)b)
-            : Ints(x, y, out var p, out var q) && q >= int.MinValue && q <= int.MaxValue ? LVal.Number(p << (int)q) : null);
+            : Ints(x, y, out var p, out var q) && q >= int.MinValue && q <= 4096 ? LVal.Number(p << (int)q) : null);
         Fast(e, "shr", null, (x, y) => Longs(x, y, out var a, out var b) && b >= 0 ? LVal.Number(a >> (int)Math.Min(b, 63))
             : Ints(x, y, out var p, out var q) && q >= int.MinValue && q <= int.MaxValue ? LVal.Number(p >> (int)q) : null);
         Fast(e, "bit?", null, (x, y) => Longs(x, y, out var a, out var b) && b >= 0 ? LVal.Bool(((a >> (int)Math.Min(b, 63)) & 1) != 0)

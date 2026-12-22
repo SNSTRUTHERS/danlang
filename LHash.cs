@@ -71,6 +71,7 @@ public class LHash : TaggedValue<Dictionary<HKey, LHash.LHashEntry>> {
 
         // make sure entry values are copied properly
         if (l.Value != null) {
+            LVal.Deeper();
             Value = new Dictionary<HKey, LHashEntry>();
             foreach (var kvp in l.Value) {
                 var he = new LHashEntry();
@@ -83,6 +84,7 @@ public class LHash : TaggedValue<Dictionary<HKey, LHash.LHashEntry>> {
                 else he.Value = kvp.Value.Value;     // (values are frozen: shared)
                 Value.Add(kvp.Key, he);
             }
+            LVal.Shallower();
         }
 
         // the overrides, each its own (the first error among them kept: OverrideError)
@@ -400,7 +402,13 @@ public class LHash : TaggedValue<Dictionary<HKey, LHash.LHashEntry>> {
         return sb.Append("})").ToString();
     }
 
+    // Its entries' keys and values, as they are (a hash in it a hash still), its tags left out
+    public IEnumerable<(LVal key, LVal value)> Items() {
+        foreach (var k in _Keys!) yield return (KeyToLVal(k), Value![k].Value ?? LVal.NIL());
+    }
+
     public LVal ToQexpr() {
+        LVal.Deeper();
         LVal v = LVal.Qexpr();
         foreach (var k in _Keys!) {
             var e = LVal.Qexpr();
@@ -422,6 +430,7 @@ public class LHash : TaggedValue<Dictionary<HKey, LHash.LHashEntry>> {
 
         if (Tags != null) foreach (var t in Tags) v.Add(LVal.Atom(t));
 
+        LVal.Shallower();
         return v;
     }
 

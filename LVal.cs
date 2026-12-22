@@ -75,6 +75,9 @@ public partial class LVal {
         public Func<LVal, LVal, LVal?>? Fast2;      //   built-in itself does it): Compiler.cs
         public Func<LVal, LVal, LVal, LVal?>? Fast3;
         public Func<LVal[], LVal?>? FastN;          // (any number of them)
+        public Frame[]? Rest;                       // (a paused run's: Machine.cs)
+        public LVal? Inner;                         // (one passed out of a closed scope, or into one: Scopes.cs)
+        public ClosedScope? InnerOf, Scope;
         public Native? Native;                      // a library function's native way (Natives.cs): not a copy's
         public FunInfo Clone() {
             var c = (FunInfo)MemberwiseClone();
@@ -107,7 +110,7 @@ public partial class LVal {
         if (n >= _extras.Length) Array.Resize(ref _extras, 2 * n);
         return _extras[n] ??= Name.Of("&" + n);
     }
-    private FunInfo? Fn => _x as FunInfo;
+    internal FunInfo? Fn => _x as FunInfo;
     private FunInfo F => _x as FunInfo ?? (FunInfo)(_x = new FunInfo());
     public LEnv? Env { get => Fn?.Env; set => F.Env = value; }
     public LEnv? Closure { get => Fn?.Closure; set => F.Closure = value; }
@@ -201,6 +204,36 @@ public partial class LVal {
         return x;
     }
 
+    // The scope this list runs in, run as code in e: the one it remembers, or e; in a closed scope (Scopes.cs) never one
+    // outside it, whose names the code joined to a list from there would have
+    internal LEnv ScopeFor(LEnv e) =>
+        Scope == null || (e.Root.Closed && !ReferenceEquals(Scope.Root, e.Root)) ? e : Scope;
+
+    // A value's parts gone through (printed, compared, copied ...), one inside another: so deep at most (a hash that
+    // holds itself has no end), and stopped by a closed scope's limits, as calls are.  Each Deeper has its Shallower;
+    // what they throw starts the count again, and is the built-in's error (ErrOf)
+    private const int MaxNest = 200000;
+    private static int _nest;
+    internal static void Deeper() {
+        if (++_nest > MaxNest) throw new StopException($"Too deep: a value nested more than {MaxNest} deep", null);
+        Poll();
+    }
+    internal static void Shallower() => _nest--;
+    internal static void Poll() {
+        if (Interrupted && Limits.Over is string over) throw new StopException(over, Limits.OverCode);
+    }
+    internal static void Stop(string message, string code) => throw new StopException(message, code);
+    private sealed class StopException : Exception {
+        public readonly string? Code;
+        public StopException(string message, string? code) : base(message) => Code = code;
+    }
+
+    // The error an exception is (a connection's: the system's, with its code)
+    internal static LVal ErrOf(Exception ex) {
+        _nest = 0;
+        return Builtins.NetErr(ex, null) ?? Err(Builtins.FromHost(ex.Message), (ex as StopException)?.Code);
+    }
+
     public int Count => Cells?.Count ?? 0;
     public bool IsNIL => Count == 0 && (IsSExpr || IsQExpr);
     public bool IsT => ValType == LE.T;
@@ -235,6 +268,7 @@ public partial class LVal {
                     x.IsSpecial = IsSpecial;
                     x.TakesErrors = TakesErrors;
                     x.Bound = Bound == null ? null : new List<LVal>(Bound);
+                    if (Fn is FunInfo from && x.Fn is FunInfo to) (to.Rest, to.Inner, to.InnerOf, to.Scope) = (from.Rest, from.Inner, from.InnerOf, from.Scope);
                 } else {
                     x.BuiltinVal = null;
                     x.Env = Env?.Copy();    // (its bindings shared: values are frozen)
@@ -617,25 +651,23 @@ public partial class LVal {
         return x;
     }
 
-    private string ExprAsString(char open, char close) {
+    private void ShowExpr(StringBuilder s, char open, char close) {
         // Special case for nil
         if (Count == 0) {
-            return "NIL";
+            s.Append("NIL");
+            return;
         }
 
-        var s = new StringBuilder();
+        Deeper();
         s.Append(open);
         var con = "";
-        if (Count > 0) {
-            foreach (var c in Cells!) {
-                s.Append(con);
-                con = " ";
-                s.Append(c.ToStr());
-            }
+        foreach (var c in Cells!) {
+            s.Append(con);
+            con = " ";
+            c.Show(s);
         }
-
         s.Append(close);
-        return s.ToString();
+        Shallower();
     }
 
     public LVal this[int i] {
@@ -686,38 +718,47 @@ public partial class LVal {
     }
 
     public string ToStr() {
+        if (ValType == LE.STR) return StrAsString();
         var s = new StringBuilder();
+        Show(s);
+        return s.ToString();
+    }
+    private void Show(StringBuilder s) {
         switch (ValType) {
             case LE.FUN:
                 if (BuiltinVal != null) {
                     // (its name, and, partially applied, the values given it so far: the call so far)
                     s.Append("<function>(").Append(BuiltinName);
-                    foreach (var b in Bound ?? new List<LVal>()) s.Append(' ').Append(b.ToStr());
+                    Deeper();
+                    foreach (var b in Bound ?? new List<LVal>()) {
+                        s.Append(' ');
+                        b.Show(s);
+                    }
+                    Shallower();
                     s.Append(')');
                 } else {
-                    s.Append("<function>(fn ")
-                        .Append(Formals!.ToStr())
-                        .Append(' ')
-                        .Append(Body!.ToStr())
-                        .Append(')');
+                    s.Append("<function>(fn ");
+                    Formals!.Show(s);
+                    s.Append(' ');
+                    Body!.Show(s);
+                    s.Append(')');
                 }
                 break;
 
-            case LE.NUM:   return NumVal == null ? "NIL" : NumberParser.Display(NumVal, NumberFormat.Current);
-            case LE.T:     return "T";
+            case LE.NUM:   s.Append(NumVal == null ? "NIL" : NumberParser.Display(NumVal, NumberFormat.Current)); break;
+            case LE.T:     s.Append('T'); break;
             case LE.ERR:   s.Append("Error: ").Append(ErrVal); break;
             case LE.ATOM:  s.Append(':').Append(SymVal); break;
             case LE.SYM:   s.Append(SymVal); break;
             case LE.CHAR:   s.Append('\\').Append(CharName(StrVal)); break;
-            case LE.STR:   return StrAsString();
-            case LE.HASH:  s.Append("<hash>").Append(HashValue!.ToQexpr().ToStr()); break;
+            case LE.STR:   s.Append(StrAsString()); break;
+            case LE.HASH:  s.Append("<hash>"); HashValue!.ToQexpr().Show(s); break;
             case LE.STREAM: s.Append("<stream>"); break;
             case LE.BUFFER: s.Append("<buffer>{").AppendJoin(' ', BufferValue!).Append('}'); break;
             case LE.EXIT:  s.Append("exit"); break;
-            case LE.SEXPR: return ExprAsString('(', ')');
-            case LE.QEXPR: return ExprAsString('{', '}');
+            case LE.SEXPR: ShowExpr(s, '(', ')'); break;
+            case LE.QEXPR: ShowExpr(s, '{', '}'); break;
         }
-        return s.ToString();
     }
 
     // The value as print shows it: a string's or a character's text as it is, anything else as ToStr has it
@@ -734,6 +775,7 @@ public partial class LVal {
         if (IsQExpr) sb.Append('{');
         else if (IsSExpr) sb.Append('(');
 
+        Deeper();
         var pre = "";
         if (Count > 0) {
             foreach (var c in Cells!) {
@@ -747,6 +789,7 @@ public partial class LVal {
             else if (IsNum && !NumberFormat.Current.IsDecimal) sb.Append(NumberParser.Display(NumVal!, NumberFormat.Current, true));
             else sb.Append(ToStr());
         }
+        Shallower();
 
         if (IsQExpr) sb.Append('}');
         else if (IsSExpr) sb.Append(')');
@@ -773,25 +816,40 @@ public partial class LVal {
             case LE.SYM: return (SymVal == y.SymVal);
             case LE.CHAR:
             case LE.STR: return (StrVal == y.StrVal);
+            case LE.STREAM: return ReferenceEquals(StreamValue, y.StreamValue);
             case LE.FUN: 
                 if (BuiltinVal != null || y.BuiltinVal != null) {
                     if (BuiltinVal != y.BuiltinVal) return false;
                     var bx = Bound ?? new List<LVal>();
                     var by = y.Bound ?? new List<LVal>();
-                    return bx.Count == by.Count && bx.Zip(by).All(p => p.First.Equals(p.Second));
+                    Deeper();
+                    var same = bx.Count == by.Count && bx.Zip(by).All(p => p.First.Equals(p.Second));
+                    Shallower();
+                    return same;
                 }
                 return (Formals!.Equals(y.Formals) && Body!.Equals(y.Body));
 
-            case LE.HASH: return ReferenceEquals(HashValue, y.HashValue) || HashValue!.EqualTo(y.HashValue!);
+            case LE.HASH: {
+                if (ReferenceEquals(HashValue, y.HashValue)) return true;
+                Deeper();
+                var same = HashValue!.EqualTo(y.HashValue!);
+                Shallower();
+                return same;
+            }
             case LE.BUFFER: return BufferValue.AsSpan().SequenceEqual(y.BufferValue);
 
             case LE.QEXPR:
             case LE.SEXPR:
                 if (Count != y.Count) return false;
+                if (ReferenceEquals(Cells, y.Cells)) return true;
+                Deeper();
                 for (int i = 0; i < Count; i++) {
-                    if (!this[i].Equals(y[i])) return false;
+                    if (!this[i].Equals(y[i])) {
+                        Shallower();
+                        return false;
+                    }
                 }
-
+                Shallower();
                 return true;
         }
 
@@ -848,6 +906,7 @@ public partial class LVal {
     internal static LVal? NoteFn;           // (on-note's function, and the scope on-note was called in)
     internal static LEnv? NoteEnv;
     private static LVal? Interrupt() {
+        if (Limits.Over is string over) return Err(over, Limits.OverCode);      // (a closed scope's limit: till its run ends)
         Interrupted = false;
         var f = NoteFn;
         if (f == null) return Builtins.SysErr("intr");
@@ -863,12 +922,13 @@ public partial class LVal {
     private static LVal CallBuiltin(LEnv e, LVal f, LVal a) {
         var intr = CheckInterrupt();
         if (intr != null) return intr;
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) return Err("Too deep: code nested too deep to run");
         try {
             return f.BuiltinVal!(e, a);
         }
         catch (ExitException) { throw; }
         catch (Exception ex) {
-            return LVal.Err(Builtins.FromHost(ex.Message));
+            return ErrOf(ex);
         }
     }
 
@@ -915,7 +975,7 @@ public partial class LVal {
         return ValueArgs(f, vals, out a);
     }
 
-    private static LVal TooMany(LVal f, int n) =>
+    internal static LVal TooMany(LVal f, int n) =>
         Err($"'{f.BuiltinName}' takes {(f.MaxArgs == f.MinArgs ? "" : "at most ")}{f.MaxArgs} argument{(f.MaxArgs == 1 ? "" : "s")}, not {n}");
 
     // An ordinary built-in's values (a partially applied one's first): more than its most is an error, an error is the
@@ -943,6 +1003,13 @@ public partial class LVal {
     public static LVal ApplyBuiltin(LEnv e, LVal f, List<LVal> vals) {
         if (f.IsSpecial) return Err($"'{f.BuiltinName}' can't be applied to values: it's a special form");
         return ValueArgs(f, vals, out var a) ?? CallBuiltin(e, f, a);
+    }
+
+    // A special form called with its arguments as they're written
+    internal static LVal CallSpecial(LEnv e, LVal f, IEnumerable<LVal> args) {
+        var a = Sexpr();
+        a.Cells!.AddRange(args);
+        return CallBuiltin(e, f, a);
     }
 
     // f called with the arguments cells[start...] (evaluated as f wants them)
@@ -1033,45 +1100,9 @@ public partial class LVal {
                 if (w >= 0 && ran == null) (ran, way, epoch) = (nat, w, PlanEpoch);
             }
 
-            var formals = fi.Formals!.Cells!;
-            var scope = new LEnv(fi.Closure) { IsCall = true };
-            int k = 0;
-            if (fi.Env != null && fi.Env.Count > 0) scope.CopyFrom(fi.Env);
-            else if (fi.Formals!.FormalNames() is Name[] names) {
-                // (the formals, all different, in a new scope: bound at once)
-                k = Math.Min(vals.Count, names.Length);
-                scope.BindNew(names, vals, k);
-            }
-
-            // (the arguments past the formals: &1, &2 ..., and &_ the list of them)
-            LVal? extras = null;
-            for (int i = k; i < vals.Count; i++) {
-                var val = vals[i];
-                if (k < formals.Count) scope.Put(formals[k++].SymName, val);
-                else {
-                    (extras ??= Qexpr()).Add(val);
-                    scope.Put(Extra(extras.Count), val);
-                }
-            }
-            if (extras != null) scope.Put(Name.Rest, extras);     // (none: NIL, the call scope's own)
-
-            if (k < formals.Count) {
-                var p = f.CloneFun();
-                p.Formals = Qexpr();
-                for (int i = k; i < formals.Count; i++) p.Formals.Add(formals[i]);
-                p.Formals.Freeze();
-                p.Env = new LEnv();
-                foreach (var kv in scope.Entries) p.Env.SetLocal(kv.Key, kv.Value);
-                return p;
-            }
-            var body = fi.Body!;
-            if (extras != null && !body.Mentions(Uses.Extras)) {
-                var takes = vals.Count - extras.Count;
-                return LVal.Err($"The function takes {takes} argument{(takes == 1 ? "" : "s")}, not {vals.Count}");
-            }
-
-            if (!body.IsQExpr) return LVal.Err("A function's body must be a QExpr");
-            r = body.CallOf().Tail(scope);
+            var bound = BindArgs(f, vals, out var scope);
+            if (bound != null) return bound;
+            r = fi.Body!.CallOf().Tail(scope);
             if (r.ValType != LE.TAIL) break;
             f = r.TailFn!;
             vals = r.TailArgs!;
@@ -1080,8 +1111,54 @@ public partial class LVal {
         return r;
     }
 
+    // A function's values bound in a new scope of a call of it, for its body to run in; or, not null, the call's value:
+    // it hasn't all it needs (partial application), or it's an error
+    internal static LVal? BindArgs(LVal f, List<LVal> vals, out LEnv scope) {
+        var fi = f.Fn!;
+        var formals = fi.Formals!.Cells!;
+        scope = new LEnv(fi.Closure) { IsCall = true };
+        int k = 0;
+        if (fi.Env != null && fi.Env.Count > 0) scope.CopyFrom(fi.Env);
+        else if (fi.Formals!.FormalNames() is Name[] names) {
+            // (the formals, all different, in a new scope: bound at once)
+            k = Math.Min(vals.Count, names.Length);
+            scope.BindNew(names, vals, k);
+        }
+
+        // (the arguments past the formals: &1, &2 ..., and &_ the list of them)
+        LVal? extras = null;
+        for (int i = k; i < vals.Count; i++) {
+            var val = vals[i];
+            if (k < formals.Count) scope.Put(formals[k++].SymName, val);
+            else {
+                (extras ??= Qexpr()).Add(val);
+                scope.Put(Extra(extras.Count), val);
+            }
+        }
+        if (extras != null) scope.Put(Name.Rest, extras);     // (none: NIL, the call scope's own)
+
+        if (k < formals.Count) {
+            var p = f.CloneFun();
+            p.Formals = Qexpr();
+            for (int i = k; i < formals.Count; i++) p.Formals.Add(formals[i]);
+            p.Formals.Freeze();
+            p.Env = new LEnv();
+            foreach (var kv in scope.Entries) p.Env.SetLocal(kv.Key, kv.Value);
+            return p;
+        }
+        var body = fi.Body!;
+        if (extras != null && !body.Mentions(Uses.Extras)) {
+            var takes = vals.Count - extras.Count;
+            return LVal.Err($"The function takes {takes} argument{(takes == 1 ? "" : "s")}, not {vals.Count}");
+        }
+
+        if (!body.IsQExpr) return LVal.Err("A function's body must be a QExpr");
+        return null;
+    }
+
     // (exit code): the program ends with that status
     private static LVal ExitWith(LEnv e, LVal x) {
+        if (e.Root.Closed) return LVal.Err("'exit': not allowed here", "perm");
         var code = x.Eval(e);
         if (code.IsErr) return code;
         if (!code.IsNum) return LVal.Err("'exit' expects a Number");
@@ -1137,6 +1214,7 @@ public partial class LVal {
         var t = at < tokens.Count ? tokens[at] : null;
         while (t != null) {
             at++;
+            Poll();
             LVal? val = t.type switch {
                 Parser.Token.Type.EOF => end == null ? null : Err($"Missing {end} for {(end == '}' ? 'Q' : 'S')}Expr"),
                 Parser.Token.Type.Comment => Comment(t.str!),
@@ -1199,10 +1277,15 @@ public partial class LVal {
             case LE.T:     return 0;
             case LE.QEXPR:
             case LE.SEXPR:
+                Deeper();
                 for (int i = 0; i < Count && i < v.Count; ++i) {
                     var cmp = this[i].CompareTo(v[i]);
-                    if (cmp != 0) return cmp;
+                    if (cmp != 0) {
+                        Shallower();
+                        return cmp;
+                    }
                 }
+                Shallower();
                 return Math.Sign(Count.CompareTo(v.Count));
             case LE.HASH:
                 if (Equals(v)) return 0;

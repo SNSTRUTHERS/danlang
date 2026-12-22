@@ -304,31 +304,36 @@ public class Parser {
         }
 
         // (each token at the line it starts on; each opener's line, for one left unclosed)
-        var parens = startingParens;
+        var parens = new StringBuilder(startingParens);
         var opened = new List<int>();
+        bool Closes(char c) {
+            if (parens.Length == 0 || parens[^1] != c) return false;
+            parens.Length--;
+            if (opened.Count > 0) opened.RemoveAt(opened.Count - 1);
+            return true;
+        }
         foreach (var t in Lex()) {
+            LVal.Poll();
             t.line = tokLine;
             if (t.type == Token.Type.More) {
                 // (a here string open at the end: its quotes the last closer wanted)
-                parens += t.parens;
+                parens.Append(t.parens);
                 opened.Add(tokLine);
                 break;
             }
-            if (t.type == Token.Type.SExOpen) { parens += t.raw == "[" ? ']' : ')'; opened.Add(tokLine); }
-            if (t.type == Token.Type.QExOpen) { parens += '}'; opened.Add(tokLine); }
+            if (t.type == Token.Type.SExOpen) { parens.Append(t.raw == "[" ? ']' : ')'); opened.Add(tokLine); }
+            if (t.type == Token.Type.QExOpen) { parens.Append('}'); opened.Add(tokLine); }
             if (t.type == Token.Type.SExClose) {
                 var closer = t.raw == "]" ? ']' : ')';
-                if (parens.EndsWith(closer)) { parens = parens.Remove(parens.Length - 1); if (opened.Count > 0) opened.RemoveAt(opened.Count - 1); }
-                else yield return error(closer == ']' ? $"Closed a list without opening: {parens}" : $"Closed a SExpr without opening: {parens}") with { line = tokLine };
+                if (!Closes(closer)) yield return error(closer == ']' ? $"Closed a list without opening: {parens}" : $"Closed a SExpr without opening: {parens}") with { line = tokLine };
             }
             if (t.type == Token.Type.QExClose) {
-                if (parens.EndsWith('}')) { parens = parens.Remove(parens.Length - 1); if (opened.Count > 0) opened.RemoveAt(opened.Count - 1); }
-                else yield return error($"Closed a QExpr without opening: {parens}") with { line = tokLine };
+                if (!Closes('}')) yield return error($"Closed a QExpr without opening: {parens}") with { line = tokLine };
             }
             yield return t;
         }
 
-        if (parens.Length > 0) yield return new Token { type = Token.Type.More, parens = parens, line = opened.Count > 0 ? opened[^1] : line };
+        if (parens.Length > 0) yield return new Token { type = Token.Type.More, parens = parens.ToString(), line = opened.Count > 0 ? opened[^1] : line };
         else yield return new Token { type = Token.Type.EOF, line = line };
     }
 }

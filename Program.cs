@@ -42,6 +42,7 @@ public class Program {
     // ways (Natives.cs: those as the natives were written for, calling the built-ins as they were made)
     public static LEnv NewEnv() {
         LEnv e = new LEnv { IsGlobal = true };
+        Builtins.Home = e;
         Builtins.AddBuiltins(e);
         var builtins = new Dictionary<Name, LVal>(e.Entries);
         var g = Builtins.Load(e, LVal.Sexpr().Add(LVal.Str("globals")));
@@ -144,7 +145,7 @@ public class Program {
                 var expr = LVal.ReadExprFromTokens(tokens)?.Freeze();
                 LVal.Interrupted = false;
                 var ticks = Environment.TickCount;
-                var val = expr?.Eval(e);
+                var val = expr == null ? null : Machine.Always ? Machine.Eval(expr, e) : expr.Eval(e);
                 ticks = Environment.TickCount - ticks;
                 Console.Write($"{(ticks > 1000 ? $"({ticks}ms)" : "")}=> "); val?.Println();
                 if (val != null && val.IsErr && val.Trace().Length > 0) Console.Error.WriteLine(val.Trace());

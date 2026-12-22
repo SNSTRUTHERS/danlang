@@ -10,7 +10,7 @@ Error: Cannot write this stream Error: Cannot write this stream
 Error: Cannot seek on a non-seekable stream Error: Cannot get the position of a non-seekable stream
 Error: 'print-to' expects a stream first Error: 'write-to' expects a stream first Error: the stream is an error
 NIL
-:stream :stream :stream NIL NIL
+:stream :stream :stream T NIL
 {"29-stderr.dl"} :list {:string}
 "stdout, captured\n"
 Error: Division by zero.

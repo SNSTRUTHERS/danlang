@@ -1,0 +1,4 @@
+The grid: documents at SURFs, by five verbs of six letters,
+as Dylan Beattie told it in "The Web That Never Was".
+
+Here the verbs are 9P: any 9P file server is a host.

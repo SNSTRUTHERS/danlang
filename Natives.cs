@@ -191,7 +191,7 @@ public partial class Builtins
             var hi = Math.BigMul(a, b, out var lo);
             if (hi == (lo >> 63)) return LVal.Number(lo);
         }
-        if (x.IsPlainInt(out var p) && y.IsPlainInt(out var q)) return LVal.Number(p * q);
+        if (x.IsPlainInt(out var p) && y.IsPlainInt(out var q)) return LVal.Number(Limits.Times(p, q));
         if (!x.IsNum || !y.IsNum) return null;
         var n = Use(x);
         return LVal.Number(n * Use(y));
@@ -844,7 +844,7 @@ public partial class Builtins
         }
         catch (ExitException) { throw; }
         catch (Exception ex) {
-            return LVal.Err(FromHost(ex.Message));
+            return LVal.ErrOf(ex);
         }
     }
 

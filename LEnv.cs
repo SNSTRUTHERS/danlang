@@ -49,6 +49,9 @@ public class LEnv {
     // The global environment's (Program's): a name bound in any other scope is a local one somewhere (Name.Local)
     public bool IsGlobal;
 
+    // A closed scope's globals (new-scope's: Scopes.cs)
+    public bool Closed;
+
     // A function call's own scope: &_ is its, NIL when the call had no extra arguments
     public bool IsCall;
 

@@ -1,0 +1,143 @@
+; grid.dl - the grid: documents at SURFs, by five verbs, over 9P
+;
+; A SURF (standard unique resource finder) says where a document is: grid!cern.ch/hello.idml, grid!localhost:4743/ ...
+;   protocol!host:port/path#part    the protocol grid if it's left out, the port 4743, the path / (a directory's document
+;                                   is its index.idml, or a list of what's there)
+; In a document one may leave out what the document's own has: /notes/one, next.idml, ../, #part.
+;   (surf-parse text [base])        a hash: :protocol :host :port :path :part (NIL: none); base another, the document's
+;   (surf-text surf)                its text
+;
+; The verbs, each what a file server does already, so any 9P server is a grid host (a Hydra-16's exportfs is one):
+;   SELECT    a document read                        (grid :select surf)
+;   CREATE    a new one made                         (grid :create surf text)
+;   UPDATE    one that's there written again, whole  (grid :update surf text)
+;   DELETE    one removed                            (grid :delete surf)
+;   SUBMIT    text written to what answers it (a program's file), and its answer read      (grid :submit surf text)
+; SELECT and SUBMIT give a hash: :surf (where it was, a directory's index.idml found), :type ("text/idml" ...) and :text;
+; the others NIL.  What goes wrong is an error: "grid!host/path: No such file or directory", its code :noent.
+;
+; (grid-site root options) is a file server (ninep.dl's) of the documents in a folder: options a hash, :write the
+; directories a visitor may change ({"/notes"}), :answers a hash of what answers a SUBMIT: {"/greeting" (fn {text} ...)}
+(use "ninep")
+(use "idml")
+
+(def {grid.port} 4743)
+(def {grid.name-chars} "abcdefghijklmnopqrstuvwxyz0123456789-.")
+
+(fun {surf-parse text} {do
+  =({s base} (str-trim text) ?((defined? &1) &1 NIL))
+  =({part-at bang slash} (index-of s "#") (index-of s "!") (index-of s "/"))
+  =(part (if (neg? part-at) NIL (substring s (1+ part-at))))
+  =(s (if (neg? part-at) s (substring s 0 part-at)))
+  =(whole (or (nil? base) (and (> bang 0) (or (neg? slash) (< bang slash)) (or (neg? part-at) (< bang part-at)))))
+  ?((any? (fn {c} {< (char-code c) 32}) (str-chars text)) (grid.bad text "a control character in it"))
+  (if whole
+    (do
+      =(protocol (if (neg? bang) "grid" (str-lower (substring s 0 bang))))
+      =(rest (if (neg? bang) s (substring s (1+ bang))))
+      =(slash (index-of rest "/"))
+      =(host (str-lower (if (neg? slash) rest (substring rest 0 slash))))
+      =(colon (index-of host ":"))
+      =(port (if (neg? colon) grid.port (try (val (substring host (1+ colon))) NIL)))
+      =(host (if (neg? colon) host (substring host 0 colon)))
+      ?((or (eq protocol "") (not (all? idml.name-char? (str-chars protocol)))) (grid.bad text "no protocol before the !"))
+      ?((or (eq host "") (not (all? (fn {c} {idml.one-of? c grid.name-chars}) (str-chars host)))) (grid.bad text "no host in it"))
+      ?((not (and (num? port) (int? port) (> port 0) (< port 65536))) (grid.bad text "its port isn't one"))
+      #([[:protocol protocol] [:host host] [:port port] [:path (grid.path (if (neg? slash) "/" (substring rest slash)))] [:part part]]))
+    (do
+      =(from (hash-get base :path))
+      =(path (cond
+        {(eq s "") from}
+        {(starts-with? s "/") (grid.path s)}
+        {T (grid.path (+ (substring from 0 (1+ (last-index-of from "/"))) s))}))
+      #([[:protocol (hash-get base :protocol)] [:host (hash-get base :host)] [:port (hash-get base :port)] [:path path] [:part part]])))})
+(fun {grid.bad text why} {error (format "'{}' isn't a SURF: {}" text why) :inval})
+
+; A path with its . and .. and empty names done away with (.. at the top goes nowhere); a / at its end kept
+(fun {grid.path path} {do
+  =(names NIL)
+  (each {n (str-split path "/")} (cond
+    {(or (eq n "") (eq n ".")) NIL}
+    {(eq n "..") (set! {names} (if names (tail names) NIL))}
+    {T (set! {names} (cons n names))}))
+  =(joined (+ "/" (str-join (reverse names) "/")))
+  (if (and names (or (ends-with? path "/") (ends-with? path "/.") (ends-with? path "/.."))) (+ joined "/") joined)})
+
+(fun {surf-text surf} {
+  str-join [(hash-get surf :protocol) "!" (hash-get surf :host)
+    (if (eq (hash-get surf :port) grid.port) "" (format ":{}" (hash-get surf :port)))
+    (hash-get surf :path)
+    (if (hash-get surf :part) (+ "#" (hash-get surf :part)) "")]
+})
+
+; What a document is, by its name's end
+(def {grid.types} #({{"idml" "text/idml"} {"txt" "text/plain"} {"md" "text/plain"} {"dl" "text/hylang"} {"hy" "text/hylang"}
+  {"jpg" "image/jpeg"} {"jpeg" "image/jpeg"} {"png" "image/png"} {"gif" "image/gif"} {"bmp" "image/bmp"} {"zsm" "audio/zsm"}
+  {"wav" "audio/wav"}}))
+(fun {grid.type path} {do
+  =(name (p9.base path))
+  =(dot (last-index-of name "."))
+  (if (neg? dot) "text/plain" (or (hash-get grid.types (str-lower (substring name (1+ dot)))) "application/octets"))})
+
+(def {grid.verbs} {:select :create :update :delete :submit})
+(fun {grid verb where} {do
+  =({surf text wait} (if (string? where) (surf-parse where) where) ?((defined? &1) &1 "") ?((defined? &2) &2 NIL))     ; (p9-connect's wait)
+  =({path at} (hash-get surf :path) (surf-text surf))
+  ?((not (elem? verb grid.verbs)) (error (format "The grid has no verb {}" (repr verb)) :inval))
+  ?((neq (hash-get surf :protocol) "grid") (error (format "{}: the grid's SURFs start with grid!" at) :inval))
+  ?((not (string? text)) (error (format "{}: a document is text, a string" at) :inval))
+  (try (do
+      =(ses (p9-connect (hash-get surf :host) (hash-get surf :port) wait))
+      =(r (try [(cond
+          {(eq verb :select) (grid.select ses surf)}
+          {(eq verb :create) (p9-make ses path text)}
+          {(eq verb :update) (p9-put ses path text)}
+          {(eq verb :delete) (p9-remove ses path)}
+          {T #([[:surf surf] [:type (grid.type path)] [:text (p9-ask ses path text)]])})]
+        (do (p9-close ses) (p9.again &err &code))))
+      (p9-close ses)
+      (fst r))
+    (p9.again (format "{}: {}" at &err) &code))})
+
+(fun {grid.at surf path} {do =(s (hash-clone surf)) (hash-put s [:path path]) s})
+(fun {grid.select ses surf} {do
+  =(path (hash-get surf :path))
+  (if (hash-get (p9-stat ses path) :dir)
+    (do
+      =(dir (if (ends-with? path "/") path (+ path "/")))
+      =(there (p9-list ses path))
+      (if (any? (fn {f} {eq (hash-get f :name) "index.idml"}) there)
+        (grid.document (grid.at surf (+ dir "index.idml")) (p9-get ses (+ dir "index.idml")))
+        #([[:surf (grid.at surf dir)] [:type "text/idml"] [:text (grid.listing surf dir there)]])))
+    (grid.document surf (p9-get ses path)))})
+(fun {grid.document surf text} {#([[:surf surf] [:type (grid.type (hash-get surf :path))] [:text text]])})
+
+; A directory with no index.idml, as a document
+(fun {grid.listing surf dir there} {do
+  =(title (surf-text (grid.at surf dir)))
+  =(item (fn {name} {[:item NIL [:link [[:surf (+ dir name)]] name]]}))
+  (idml-write [[:idml NIL [:metadata NIL [:title NIL title]] [:document NIL
+    [:h1 NIL title]
+    (join {:list {}} (map (fn {f} {item (if (hash-get f :dir) (+ (hash-get f :name) "/") (hash-get f :name))}) there))]]])})
+
+; ---- A folder of documents, as a file server
+(fun {grid-site root} {do
+  =(options ?((defined? &1) &1 #()))
+  =({answers writes} (or (hash-get options :answers) #()) (or (hash-get options :write) NIL))
+  =(disk (fn {p} {if (eq p "/") root (+ root p)}))
+  =(write? (fn {p} {any? (fn {w} {or (eq p w) (starts-with? p (+ w "/"))}) writes}))
+  =(facts (fn {p} {
+    if (hash-key? answers p) #({{:submit T} {:length 0}}) (do
+      =(s (try (stat (disk p)) NIL))
+      (if (nil? s) NIL
+        #([[:dir (hash-get s :dir)] [:length (hash-get s :length)] [:mtime (hash-get s :mtime)] [:write (write? p)]])))
+  }))
+  #([
+    [:stat facts]
+    [:list (fn {p} {join (ls (disk p))
+      (map p9.base (filter (fn {a} {eq (p9.parent a) p}) (hash-keys answers)))})]
+    [:read (fn {p} {read-file (disk p)})]
+    [:write (fn {p text} {write-file (disk p) text})]
+    [:make (fn {p dir} {if dir (mkdir (disk p)) (write-file (disk p) "")})]
+    [:remove (fn {p} {do ?((eq p "/") (p9.fail :perm)) ?((elem? p writes) (p9.fail :perm)) (remove (disk p))})]
+    [:submit (fn {p text} {(hash-get answers p) text})]])})

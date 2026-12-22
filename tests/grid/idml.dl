@@ -1,0 +1,96 @@
+; idml.dl - lib/idml.dl: IDML, the interlinked document markup language, read into lists and written again
+(use "idml")
+
+; ---- Plain text is a document already: a blank line ends a paragraph
+(check (idml-read "") NIL)
+(check (idml-read "Hello") {{:p {} "Hello"}})
+(check (idml-read "One\ntwo\n\nthree\n") {{:p {} "One\ntwo"} {:p {} "three"}})
+(check (idml-read "\n\n  One\n  \n\t\nTwo  \n\n") {{:p {} "One"} {:p {} "Two"}})
+(check (idml-read "One\r\n\r\nTwo") {{:p {} "One"} {:p {} "Two"}})
+(check (idml-read "f{x} = {a < b} > c, about ~5 km, ~/bin, ~user and a } or { alone")
+  {{:p {} "f{x} = {a < b} > c, about ~5 km, ~/bin, ~user and a } or { alone"}})
+
+; ---- An element: ~name(attributes){content}, either part or both
+(check (idml-read "~h1{Hello, World!}") {{:h1 {} "Hello, World!"}})
+(check (idml-read "~H1{It's}") {{:h1 {} "It's"}})
+(check (idml-read "~hr()") {{:hr {}}})
+(check (idml-read "~h1{}") {{:h1 {}}})
+(check (idml-read "~h1(id: top){Hi}") {{:h1 {{:id "top"}} "Hi"}})
+(check (idml-read "a ~b{bold} word") {{:p {} "a " {:b {} "bold"} " word"}})
+(check (idml-read "~h1{Title}\nText\n~h2{More}") {{:h1 {} "Title"} {:p {} "Text"} {:h2 {} "More"}})
+(check (idml-read "~p{One\n\ntwo ~i{three ~b{four}}}") {{:p {} "One\n\ntwo " {:i {} "three " {:b {} "four"}}}})
+
+; ---- Attributes: name: value or name=value, commas between; quotes for a value with a comma, a bracket or spaces
+(check (idml-read "~x(type=text/hylang, Id : main-form,on){}") {{:p {} {:x {{:type "text/hylang"} {:id "main-form"} {:on ""}}}}})
+(check (idml-read "~link(surf:grid!cern.ch/hello.idml){link}") {{:p {} {:link {{:surf "grid!cern.ch/hello.idml"}} "link"}}})
+(check (idml-read "~link(surf: grid!localhost:4743/a?b=c#d){x}") {{:p {} {:link {{:surf "grid!localhost:4743/a?b=c#d"}} "x"}}})
+(check (idml-read "~x(a: \"1, (2)\", b: \" q\\\"\\\\ \"){}") {{:p {} {:x {{:a "1, (2)"} {:b " q\"\\ "}}}}})
+(check (idml-read "~hr( )") {{:hr {}}})
+
+; ---- ~~, ~{ and ~} are the characters; braces that balance need nothing
+(check (idml-read "~b{a ~} ~{ ~~x{y}}") {{:p {} {:b {} "a } { ~x{y}"}}})
+(check (idml-read "~pre{if (x) { y(); }}") {{:pre {} "if (x) { y(); }"}})
+
+; ---- Code is left as it is, to its own closing brace: strings, characters and comments may hold others
+(check (idml-read "~code{ (print \"}\" \\} \"\"\"}\"\"\") ; }\n (fn {x} {~{a b} x}) }")
+  {{:code {} " (print \"}\" \\} \"\"\"}\"\"\") ; }\n (fn {x} {~{a b} x}) "}})
+(check (idml-read "~code(type: text/hylang){(a \"\\\"}\" \\\\ )}") {{:code {{:type "text/hylang"}} "(a \"\\\"}\" \\\\ )"}})
+
+; ---- A whole document, the talk's shape
+(def {doc} """~idml(lang: en){
+  ~metadata{
+    ~title{It's IDML, Jim}
+  }
+  ~document{
+    ~h1{Hello, World!}
+    ~p{Using IDML, we can ~link(surf:grid!cern.ch/hello.idml){link} to others}
+
+    Loose text here
+    on two lines.
+
+    ~img(surf:grid!cern.ch/images/test.jpg){Test Image}
+    ~form(method: SUBMIT, id: main-form){
+      ~input(type: text){What's your name?}
+      ~input(type: button, action: submit){Go!}
+    }
+  }
+}
+""")
+(def {tree} (idml-read doc))
+(check tree {{:idml {{:lang "en"}}
+  {:metadata {} {:title {} "It's IDML, Jim"}}
+  {:document {}
+    {:h1 {} "Hello, World!"}
+    {:p {} "Using IDML, we can " {:link {{:surf "grid!cern.ch/hello.idml"}} "link"} " to others"}
+    {:p {} "Loose text here\n    on two lines."}
+    {:p {} {:img {{:surf "grid!cern.ch/images/test.jpg"}} "Test Image"}}
+    {:form {{:method "SUBMIT"} {:id "main-form"}}
+      {:input {{:type "text"}} "What's your name?"}
+      {:input {{:type "button"} {:action "submit"}} "Go!"}}}}})
+
+; ---- What's wrong, and on what line
+(check-error (idml-read "a\nb ~p{c\nd") "line 2: ~p{ isn't closed")
+(check-error (idml-read "~code{(a \"}") "line 1: ~code{ isn't closed")
+(check-error (idml-read "\n~p(a: b") "line 2: ~p( isn't closed")
+(check-error (idml-read "~p(a: \"b){}") "line 1: ~p( isn't closed")
+(check-error (idml-read "~p(a b: c){}") "line 1: ~p's attribute 'a b' isn't a name")
+(check-error (idml-read 5) "'idml-read' expects a string")
+
+; ---- Written: what's read back is the same, whatever the text holds
+(fun {again x} {idml-read (idml-write x)})
+(check (again tree) tree)
+(check (again (idml-read "One\n\nTwo ~b{x} ~hr() y")) (idml-read "One\n\nTwo ~b{x} ~hr() y"))
+(def {nasty} "~h1{x} } { ~~ ~code{ \" \\ ~")
+(check (again [[:p {} nasty]]) [[:p {} nasty]])
+(check (again [[:h1 [[:id nasty]] nasty [:b {} nasty]]]) [[:h1 [[:id nasty]] nasty [:b {} nasty]]])
+(check (again {{:code {} "(a \"}\" {b})"}}) {{:code {} "(a \"}\" {b})"}})
+(check-error (idml-write {{:code {} "a } b"}}) "'idml-write': code whose braces don't balance")
+(check-error (idml-write {{:p {{"x y" "z"}}}}) "'idml-write': an attribute is {:name \"value\"}")
+(check (idml-write {{:h1 {} "Hi"} {:p {{:id "a"}} "x ~y{" {:hr {}}}}) "~h1{Hi}\n~p(id: a){x ~~y~{~hr()}\n")
+
+; ---- An element's parts
+(check (idml-attr {:p {{:id "a"} {:x ""}} "t"} :id) "a")
+(check (idml-attr {:p {} "t"} :id) NIL)
+(check (idml-text (fst (idml-read "~p{a ~b{b ~i{c}} d}"))) "a b c d")
+(check (map fst (idml-find tree :input)) {:input :input})
+(check (idml-text (fst (idml-find tree :title))) "It's IDML, Jim")

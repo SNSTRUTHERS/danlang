@@ -1,0 +1,83 @@
+; talk.dl - a conversation over several pages, one function on the server: lib/talk.dl
+(use "talk")
+
+(def {key} (new-key))
+(def {button} (fn {label} {{:input {{:type "button"} {:action "submit"}} label}}))
+(def {arc} (grid-talk {
+  (fun {talk} {do
+    =(said (hash-get (ask {{:form NIL {:input {{:type "text"} {:name "said"}} "Say something"}
+      {:input {{:type "button"} {:action "submit"}} "Say it"}}}) :said))
+    (ask {{:form NIL {:input {{:type "button"} {:action "submit"}} "click here"}}})
+    [[:p NIL "you said: " said]]})} key))
+
+; what a form of the answer would send, as a browser sends it
+(fun {sent text said} {do
+  =(h #([[:said said]]))
+  (each {i (idml-find (idml-read text) :input)} (if (eq (idml-attr i :type) "hidden") (hash-put h [(to-atom (idml-attr i :name)) (idml-attr i :value)])))
+  (freeze h)})
+(def {one} (arc ""))
+(check (idml-text (fst (idml-find (idml-read one) :form))) "Say somethingSay it")
+(def {two} (arc (sent one "foo")))
+(check (idml-text (fst (idml-find (idml-read two) :form))) "click here")
+(check (idml-text (fst (idml-find (idml-read (arc (sent two NIL))) :p))) "you said: foo")
+; ... gone back to, and answered otherwise: that one's own, and the first still there
+(def {other} (arc (sent one "bar")))
+(check (idml-text (fst (idml-find (idml-read (arc (sent other NIL))) :p))) "you said: bar")
+(check (idml-text (fst (idml-find (idml-read (arc (sent two NIL))) :p))) "you said: foo")
+; ... and it goes on as it was sent, or not at all
+(check-error (arc (str-replace (sent one "x") "said" "sais")) "'unseal': it isn't as it was sealed")
+(check-error ((grid-talk {(fun {talk} {NIL})} (new-key)) (sent one "x")) "'unseal': it isn't as it was sealed")
+
+; ---- Loops, and what it's given of the program's
+(def {kept} NIL)
+(def {quiz} (grid-talk {
+    (fun {ask-one q} {hash-get (ask [[:h1 NIL q] {:form NIL {:input {{:name "a"}} ""}}]) :said})
+    (fun {talk} {do
+      =(right 0)
+      (each {q {{"2+2" "4"} {"3*3" "9"} {"7-7" "0"}}} (if (eq (ask-one (fst q)) (snd q)) (set! {right} (+ right 1))))
+      (keep right)
+      (format "~h1{{{} right}}" right)})}
+  key [[(fst {keep}) (fn {n} {do (def {kept} (cons n kept)) NIL})]]))
+(fun {answers l} {do =(p (quiz "")) (each {x l} (set! {p} (quiz (sent p x)))) p})
+(check (answers {"4" "9" "1"}) "~h1{2 right}")
+(check (answers {"4" "9" "0"}) "~h1{3 right}")
+(check kept {3 2})
+(check-error ((grid-talk {(fun {talk} {while T})} key) "") "Out of time: more than 2000 ms")
+
+; ---- By pages, with a server that's stopped and started again between them
+(def {dir} (format "{}/talk-{}" (or $TEMP $TMPDIR "/tmp") (pid)))
+(mkdir dir)
+(def {port} (+ 20000 (random 20000)))
+(fun {up} {do
+  (def {server} (spawn "danlang" (+ grid-dir "serve.dl") (to-str port) dir))
+  =(tries 0)
+  (while (and (< tries 50) (nil? (try (do (close (dial "localhost" port)) T) NIL))) =(tries (+ tries 1)) (sleep 1/10))})
+(fun {next p} {do                       ; (the page a page has gone to)
+  (page-run p 5)
+  ?((not (p :go)) (error (repr (p :alerts))))
+  (page-open (p :go))})
+(fun {press p kind} {do
+  (page-act p (snd (find (fn {c} {eq (fst c) kind}) (snd (page-text p 60)))) :press)
+  (next p)})
+(up)
+(def {first} (page-open (grid :select (format "grid!localhost:{}/arc.idml" port))))
+(page-act first :said :change "over the grid")
+(def {second} (press first :button))
+(kill server) (wait server)             ; (gone, not going: up would find the old one's door still open)
+(up)                                    ; (another process, which has never heard of it)
+(check (fst (page-text (press second :button) 60)) "you said: over the grid\n")
+(page-act first :said :change "something else")
+(check (fst (page-text (press (press first :button) :button) 60)) "you said: something else\n")
+
+; ---- The text browser, told what to do line by line
+(write-file (+ dir "/index.idml") "~h1{Start}~link(surf: arc.idml){Talk} ~link(surf: hi.txt){Text}")
+(write-file (+ dir "/hi.txt") "Just text")
+(write-file (+ dir "/do") "1\n1 hello there\n2\n1\nb\nb\n1 again\n2\n1\ng /hi.txt\nb\nx\n7\nq\n")
+(def {args} ["surf.dl" (format "grid!localhost:{}/" port) "-" (+ dir "/do")])
+(def {seen} (output-of (load (+ grid-dir "../../grid/surf.dl"))))
+(def {after} (fn {what} {do =(i (index-of seen what)) (def {seen} (if (neg? i) "" (substring seen (+ i (len what))))) (>= i 0)}))
+(each {what {"Start\n=====" "Say something: [][1]" "Say something: [hello there][1]" "<click here>[1]" "you said: hello there" "<click here>[1]"
+    "Say something: [hello there][1]" "Say something: [again][1]" "<click here>[1]" "you said: again" "Just text" "you said: again" "?" "There's no 7 on the page"}}
+  (check [what (after what)] [what T]))
+(kill server) (def {server} NIL)
+(each {f {"/index.idml" "/hi.txt" "/do" ""}} (remove (+ dir f)))

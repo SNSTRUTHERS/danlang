@@ -521,23 +521,23 @@ public partial class LVal {
         private static LVal? Fast(Func<LVal, LVal, LVal?> f, LVal x, LVal y) {
             try { return f(x, y); }
             catch (ExitException) { throw; }
-            catch (Exception ex) { return Err(Builtins.FromHost(ex.Message)); }
+            catch (Exception ex) { return ErrOf(ex); }
         }
         private static LVal? Fast(Func<LVal, LVal, LVal, LVal?> f, LVal x, LVal y, LVal z) {
             try { return f(x, y, z); }
             catch (ExitException) { throw; }
-            catch (Exception ex) { return Err(Builtins.FromHost(ex.Message)); }
+            catch (Exception ex) { return ErrOf(ex); }
         }
         private static LVal? FastAny(Func<LVal[], LVal?> f, LVal[] x) {
             try { return f(x); }
             catch (ExitException) { throw; }
-            catch (Exception ex) { return Err(Builtins.FromHost(ex.Message)); }
+            catch (Exception ex) { return ErrOf(ex); }
         }
         private static readonly List<LVal> NoArgs = new(0);     // (a call of none's: never changed)
         private static LVal? Fast(Func<LVal, LVal?> f, LVal x) {
             try { return f(x); }
             catch (ExitException) { throw; }
-            catch (Exception ex) { return Err(Builtins.FromHost(ex.Message)); }
+            catch (Exception ex) { return ErrOf(ex); }
         }
 
         // An item run as code, as the loops' EvalArg does: a Q-expression's items (in the scope it remembers, or e),
@@ -545,7 +545,7 @@ public partial class LVal {
         private LVal RunItem(LEnv e, int k) {
             var x = _cells[k];
             if (x.ValType != LE.QEXPR) return NodeAt(k).Eval(e);
-            return x.Count == 0 ? NIL() : x.CallOf().Eval(x.Scope ?? e);
+            return x.Count == 0 ? NIL() : x.CallOf().Eval(x.ScopeFor(e));
         }
 
         private Name[]? _names;               // (def's, set's, set!'s names: none, the built-in's way)
@@ -649,6 +649,7 @@ public partial class LVal {
             while (true) {
                 var intr = CheckInterrupt();
                 if (intr != null) return intr;
+                if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack()) return Err("Too deep: code nested too deep to run");
                 var t = RunItem(e, start);
                 if (t.IsErr) return t;
                 if (t.IsNIL) return result;
@@ -688,7 +689,7 @@ public partial class LVal {
                 }
                 catch (ExitException) { throw; }
                 catch (Exception ex) {
-                    return Err(Builtins.FromHost(ex.Message));
+                    return ErrOf(ex);
                 }
                 if (step.Expr == null) return step.Value!;
                 return TailOf(step.Env!, step.Expr, step.Run);

@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text;
 using System.Numerics;
 
@@ -8,6 +9,35 @@ public class LStream
 {
     public LStream(Stream s) => _stm = s;
     private LStream(int console) => _console = console;
+
+    // A connection, or a listener for them (NetBuiltins.cs); wait: the milliseconds a read of a connection waits
+    public LStream(Socket s, bool listener, int wait) {
+        if (listener) _listener = s;
+        else {
+            s.NoDelay = true;
+            s.SendTimeout = wait;
+            _stm = new NetworkStream(s, true);
+            _connection = s;
+            _wait = wait;
+        }
+    }
+    private readonly Socket? _connection, _listener;
+    private readonly int _wait;
+    public Socket? Listener => _closed ? null : _listener;
+    public Socket? Socket => _closed ? null : _connection ?? _listener;
+
+    // A connection's next bytes waited for, up to its time; Ctrl-C and a closed scope's limits end it
+    private void Await() {
+        if (_connection == null) return;
+        var until = Environment.TickCount64 + _wait;
+        while (!_connection.Poll(50000, SelectMode.SelectRead)) {
+            if (LVal.Interrupted) {
+                LVal.Poll();
+                throw new IOException("interrupted");
+            }
+            if (Environment.TickCount64 >= until) throw new TimeoutException();
+        }
+    }
 
     public static readonly LStream StdIn = new LStream(1);
     public static readonly LStream StdOut = new LStream(2);
@@ -31,9 +61,10 @@ public class LStream
     public LVal Position => IsSeekable ? LVal.Number(new BigInteger(_stm!.Position)) : LVal.Err("Cannot get the position of a non-seekable stream");
 
     public LVal Close() {
-        if (_stm == null) return LVal.Err("Cannot close the console's streams");
+        if (_stm == null && _listener == null) return LVal.Err("Cannot close the console's streams");
         if (!_closed) {
-            _stm.Close();
+            _stm?.Close();
+            _listener?.Close();
             _closed = true;
         }
         return LVal.NIL();
@@ -64,7 +95,10 @@ public class LStream
                 b[at + got] = (byte)c;
                 k = 1;
             }
-            else k = _stm!.Read(b, at + got, n - got);
+            else {
+                Await();
+                k = _stm!.Read(b, at + got, n - got);
+            }
             if (k <= 0) break;
             got += k;
         }
@@ -74,6 +108,7 @@ public class LStream
     // A byte (0-255), or NIL at the end
     public LVal ReadByte() {
         if (!IsInput) return LVal.Err("Cannot read from this stream");
+        Await();
         var b = _in != null ? _in.Read() : _stm!.ReadByte();
         return b < 0 ? LVal.NIL() : LVal.Number(b);
     }

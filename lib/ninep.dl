@@ -1,0 +1,433 @@
+; ninep.dl - 9P2000 (Plan 9's file protocol; Inferno's Styx is the same): its messages, a client, and a file server
+; made of functions
+;
+; A message is a list, its type first, then its tag and its fields: {:twalk 1 0 1 {"docs" "a.txt"}}.
+;   (p9-pack message), (p9-unpack bytes)     its bytes (a string), and the message again
+;
+; A client: a connection (dial's), with one message out at a time:
+;   (p9-connect host port [wait])            a session, its tree attached; (p9-close session).  wait: a function called with
+;                                            its connection before each answer's read (it may pause till there's something
+;                                            there, and other things go on: events.dl)
+;   (p9-stat session path)                   a hash: :name, :dir, :length, :mtime, :mode
+;   (p9-get session path), (p9-list session path)      a file's text; a directory's entries, a hash each
+;   (p9-put session path text), (p9-make session path text), (p9-remove session path)     changed, made, removed
+;   (p9-ask session path text)               text written to a file, and its answer read from it
+;
+; A server: a hash of functions of a path ("/", "/docs/a.txt"), an error of theirs the client's error:
+;   :stat path       a hash (:dir, :length, :mtime, :write: it may be changed, :submit: it answers what's written to it)
+;                    or NIL (it isn't there)
+;   :list path       a directory's names
+;   :read path       a file's text
+;   :write path text, :make path directory?, :remove path
+;   :submit path text       the answer
+; (p9-session fs) is a client's state there, (p9-answer session message) the reply to its message, and (p9-serve port fs
+; [log]) answers all who connect, till it's stopped.  What a client writes is the file's once it closes it, whole: a
+; connection that's lost leaves the file as it was
+
+(def {p9.nofid p9.notag p9.msize p9.port} 4294967295 65535 8216 564)
+(def {p9.biggest} 4194304)                      ; (the most a client may write to a file, or read of one)
+
+; Each message: its number, and its fields after the tag: a number of n bytes, or :s a string, :q a qid, :names
+; strings, :qids qids, :data bytes, :stat a stat entry
+(def {p9.types} {
+  {:tversion 100 4 :s} {:rversion 101 4 :s} {:tauth 102 4 :s :s} {:rauth 103 :q} {:tattach 104 4 4 :s :s} {:rattach 105 :q}
+  {:rerror 107 :s} {:tflush 108 2} {:rflush 109} {:twalk 110 4 4 :names} {:rwalk 111 :qids} {:topen 112 4 1}
+  {:ropen 113 :q 4} {:tcreate 114 4 :s 4 1} {:rcreate 115 :q 4} {:tread 116 4 8 4} {:rread 117 :data}
+  {:twrite 118 4 8 :data} {:rwrite 119 4} {:tclunk 120 4} {:rclunk 121} {:tremove 122 4} {:rremove 123} {:tstat 124 4}
+  {:rstat 125 :stat} {:twstat 126 4 :stat} {:rwstat 127}})
+(def {p9.by-name p9.by-number} #() #())
+(each {x p9.types} (do (hash-put p9.by-name [(fst x) (tail x)]) (hash-put p9.by-number [(snd x) x])))
+; A stat entry's: type, dev, qid, mode, atime, mtime, length, name, uid, gid, muid
+(def {p9.stat-fields} {2 4 :q 4 4 4 8 :s :s :s :s})
+
+; A stat entry that changes nothing (Twstat's)
+(def {p9.dont-touch} {65535 4294967295 {255 4294967295 18446744073709551615} 4294967295 4294967295 4294967295
+  18446744073709551615 "" "" "" ""})
+
+(def {p9.shifts} {0 8 16 24 32 40 48 56})
+(fun {p9.le v n} {from-bytes (map (fn {k} {bit-and (shr v k) 255}) (take n p9.shifts))})
+
+(fun {p9.put kind v} {
+  if (num? kind) (p9.le v kind) (cond
+    {(eq kind :s) (+ (p9.le (len v) 2) v)}
+    {(eq kind :q) (str-join [(p9.le (fst v) 1) (p9.le (snd v) 4) (p9.le (thd v) 8)])}
+    {(eq kind :names) (str-join (cons (p9.le (len v) 2) (map (fn {x} {p9.put :s x}) v)))}
+    {(eq kind :qids) (str-join (cons (p9.le (len v) 2) (map (fn {x} {p9.put :q x}) v)))}
+    {(eq kind :data) (+ (p9.le (len v) 4) v)}
+    {(eq kind :stat) (do =(e (p9.entry v)) (+ (p9.le (len e) 2) e))})
+})
+(fun {p9.put-all kinds vs} {str-join (map (fn {x} {p9.put (fst x) (snd x)}) (zip kinds vs))})
+(fun {p9.entry v} {do =(e (p9.put-all p9.stat-fields v)) (+ (p9.le (len e) 2) e)})
+
+(fun {p9-pack msg} {do
+  =(type (hash-get p9.by-name (fst msg)))
+  =(body (p9.put-all (tail type) (drop 2 msg)))
+  (str-join [(p9.le (+ 7 (len body)) 4) (p9.le (fst type) 1) (p9.le (snd msg) 2) body])})
+
+; A field of kind at i in s: {it, where the next is}
+(fun {p9.need s i n} {if (> (+ i n) (len s)) (error "9P: a message too short") n})
+(fun {p9.number s i n} {do
+  (p9.need s i n)
+  (foldl (fn {a b} {+ (* 256 a) b}) 0 (reverse (bytes (substring s i n))))})
+(fun {p9.take kind s i} {
+  if (num? kind) [(p9.number s i kind) (+ i kind)] (cond
+    {(eq kind :s) (do =(n (p9.number s i 2)) (p9.need s (+ i 2) n) [(substring s (+ i 2) n) (+ i 2 n)])}
+    {(eq kind :q) [[(p9.number s i 1) (p9.number s (+ i 1) 4) (p9.number s (+ i 5) 8)] (+ i 13)]}
+    {(eq kind :names) (p9.take-list :s s i)}
+    {(eq kind :qids) (p9.take-list :q s i)}
+    {(eq kind :data) (do =(n (p9.number s i 4)) (p9.need s (+ i 4) n) [(substring s (+ i 4) n) (+ i 4 n)])}
+    {(eq kind :stat) (do
+      =(n (p9.number s i 2))
+      =(r (p9.take-entry s (+ i 2)))
+      (if (eq (snd r) (+ i 2 n)) r (error "9P: a stat entry with bytes left over")))})
+})
+(fun {p9.take-list kind s i} {do
+  =({n at out} (p9.number s i 2) (+ i 2) NIL)
+  (dotimes {k n} (do =(r (p9.take kind s at)) (set! {out at} (cons (fst r) out) (snd r))))
+  [(reverse out) at]})
+(fun {p9.take-all kinds s i} {do
+  =({at out} i NIL)
+  (each {kind kinds} (do =(r (p9.take kind s at)) (set! {out at} (cons (fst r) out) (snd r))))
+  [(reverse out) at]})
+(fun {p9.take-entry s i} {do
+  =(n (p9.number s i 2))
+  =(r (p9.take-all p9.stat-fields s (+ i 2)))
+  (if (eq (snd r) (+ i 2 n)) r (error "9P: a stat entry with bytes left over"))})
+
+; A directory's bytes as stat entries
+(fun {p9-entries s} {do
+  =({at out} 0 NIL)
+  (while (< at (len s)) =(r (p9.take-entry s at)) =({out at} (cons (fst r) out) (snd r)))
+  (reverse out)})
+
+(fun {p9-unpack s} {do
+  =(number (do (p9.need s 0 7) (char-code (char-at s 4))))
+  =(type (hash-get p9.by-number number))
+  (if (nil? type) (error (format "9P: no message {}" number)) (do
+    =(r (p9.take-all (drop 2 type) s 7))
+    ?((or (neq (snd r) (len s)) (neq (p9.number s 0 4) (len s))) (error "9P: a message with bytes left over"))
+    (join [(fst type) (p9.number s 5 2)] (fst r))))})
+
+; ---- A stream's messages: one read (NIL: the other end has gone), one of most bytes at the most
+(fun {p9.read stream most} {do
+  =(head (buffer 4))
+  =(n (read-buffer stream head))
+  (cond
+    {(nil? n) NIL}
+    {(< n 4) (error "9P: a message cut short" :io)}
+    {T (do
+      =(size (p9.number (from-bytes head) 0 4))
+      ?((or (< size 7) (> size most)) (error (format "9P: a message of {} bytes" size) :io))
+      =(rest (buffer (- size 4)))
+      =(n (read-buffer stream rest))
+      (if (or (nil? n) (< n (- size 4))) (error "9P: a message cut short" :io)
+        (p9-unpack (+ (from-bytes head) (from-bytes rest)))))})})
+(fun {p9.write stream msg} {write-to stream (p9-pack msg)})
+
+; ---- Errors: 9P's are text, Unix's by custom (the Hydra's exportfs has those), and danlang's have a code
+(def {p9.errors} {{:noent "No such file or directory"} {:perm "Permission denied"} {:exist "File exists"} {:isdir "Is a directory"}
+  {:notdir "Not a directory"} {:inval "Invalid argument"} {:notempty "Directory not empty"} {:busy "Device or resource busy"}
+  {:nospc "No space left on device"} {:io "Input/output error"} {:range "File too large"}})
+(fun {p9.fail code} {error (snd (find (fn {x} {eq (fst x) code}) p9.errors)) code})
+(fun {p9.again text code} {if code (error text code) (error text)})      ; (an error caught, on its way again)
+(fun {p9.code text} {do =(x (find (fn {x} {eq (snd x) text}) p9.errors)) (if x (fst x) NIL)})
+
+; ---- The client
+(fun {p9.rpc ses msg} {do
+  =(stream (hash-get ses :stream))
+  (p9.write stream msg)
+  ?((hash-get ses :wait) ((hash-get ses :wait) stream))
+  =(r (p9.read stream p9.msize))
+  (cond
+    {(nil? r) (error "The connection has ended" :io)}
+    {(neq (snd r) (snd msg)) (error "9P: an answer to something else" :io)}
+    {(eq (fst r) :rerror) (p9.again (thd r) (p9.code (thd r)))}
+    {(neq (p9.number-of r) (1+ (p9.number-of msg))) (error "9P: an answer to something else" :io)}
+    {T r})})
+(fun {p9.number-of msg} {fst (hash-get p9.by-name (fst msg))})
+
+(fun {p9-connect host port} {do
+  =(ses #([[:stream (dial host port)] [:msize p9.msize] [:wait ?((defined? &1) &1 NIL)]]))
+  (try (do
+      =(r (p9.rpc ses [:tversion p9.notag p9.msize "9P2000"]))
+      ?((neq (nth 3 r) "9P2000") (error "It doesn't speak 9P2000" :io))
+      (hash-put ses [:msize (min p9.msize (thd r))])
+      (p9.rpc ses [:tattach 1 0 p9.nofid "grid" ""])
+      ses)
+    (do (p9-close ses) (p9.again &err &code)))})
+(fun {p9-close ses} {close (hash-get ses :stream)})
+
+(fun {p9.names path} {filter (fn {x} {neq x ""}) (str-split path "/")})
+
+; Fid 1 walked to path
+(fun {p9.walk ses path} {do
+  =({names from first} (p9.names path) 0 T)
+  (while (or first names)
+    =(some (take (min 16 (len names)) names))
+    =(r (p9.rpc ses [:twalk 1 from 1 some]))
+    ?((< (len (thd r)) (len some)) (do
+      ?((eq from 1) (p9.rpc ses {:tclunk 1 1}))
+      (p9.fail :noent)))
+    =({names from first} (drop (len some) names) 1 NIL))
+  NIL})
+; f's value, with fid 1 path's: closed after, whatever came of it (f's error comes before the closing's)
+(fun {p9.with ses path f} {do
+  (p9.walk ses path)
+  =(v (try [(f)] (do (try (p9.rpc ses {:tclunk 1 1})) (p9.again &err &code))))
+  v                                     ; (an error: no further)
+  (p9.rpc ses {:tclunk 1 1})
+  (fst v)})
+
+; The open fid's bytes, to its end
+(fun {p9.read-all ses} {do
+  =({out at more most} NIL 0 T (- (hash-get ses :msize) 24))
+  (while more
+    =(data (thd (p9.rpc ses [:tread 1 1 at most])))
+    =({out at more} (cons data out) (+ at (len data)) (> (len data) 0))
+    ?((> at p9.biggest) (p9.fail :range)))
+  (str-join (reverse out))})
+(fun {p9.write-all ses text} {do
+  =({at most} 0 (- (hash-get ses :msize) 24))
+  (while (< at (len text))
+    =(n (thd (p9.rpc ses [:twrite 1 1 at (substring text at (min most (- (len text) at)))])))
+    ?((zero? n) (p9.fail :nospc))
+    =(at (+ at n)))})
+
+(fun {p9.facts e} {
+  #([[:name (nth 7 e)] [:dir (bit? (nth 3 e) 31)] [:length (nth 6 e)] [:mtime (- (nth 5 e) 946684800)] [:mode (nth 3 e)]])
+})
+(fun {p9-stat ses path} {p9.with ses path (fn {} {p9.facts (thd (p9.rpc ses {:tstat 1 1}))})})
+(fun {p9-get ses path} {p9.with ses path (fn {} {do (p9.rpc ses {:topen 1 1 0}) (p9.read-all ses)})})
+(fun {p9-list ses path} {map p9.facts (p9-entries (p9-get ses path))})
+(fun {p9-put ses path text} {p9.with ses path (fn {} {do (p9.rpc ses {:topen 1 1 17}) (p9.write-all ses text) NIL})})
+(fun {p9-ask ses path text} {p9.with ses path (fn {} {do (p9.rpc ses {:topen 1 1 2}) (p9.write-all ses text) (p9.read-all ses)})})
+(fun {p9-make ses path text} {do
+  =(names (p9.names path))
+  ?((nil? names) (p9.fail :exist))
+  (p9.with ses (str-join (init names) "/") (fn {} {do
+    (p9.rpc ses [:tcreate 1 1 (last names) 438 1])
+    (p9.write-all ses text)
+    NIL}))})
+(fun {p9-remove ses path} {do (p9.walk ses path) (p9.rpc ses {:tremove 1 1}) NIL})       ; (its fid gone with it, or without)
+
+; ---- The server
+
+; A name a client may walk to or make: no path of its own, no way up, and nothing the PC's file system would take for
+; another file (a:b, "a.", nul ...)
+(def {p9.devices} {"con" "prn" "aux" "nul" "com" "lpt"})
+(fun {p9.end-of s} {char-at s (1- (len s))})
+(fun {p9.name? n} {
+  and (neq n "") (neq n ".") (neq n "..") (<= (len n) 255)
+    (all? (fn {c} {and (>= (char-code c) 32) (neg? (index-of "/\\:*?\"<>|" c))}) (str-chars n))
+    (neq (p9.end-of n) \.) (neq (p9.end-of n) \space)
+    (not (elem? (str-lower (substring n 0 (min 3 (len n)))) (if (p9.device-size? n) p9.devices NIL)))
+})
+; (con, con.txt: the name before a dot three letters, or four with a digit last)
+(fun {p9.device-size? n} {do
+  =(stem (fst (str-split n ".")))
+  (or (eq (len stem) 3) (and (eq (len stem) 4) (digit? (p9.end-of stem))))})
+
+(fun {p9.join path name} {if (eq path "/") (+ "/" name) (str-join [path "/" name])})
+(fun {p9.parent path} {do =(i (last-index-of path "/")) (if (zero? i) "/" (substring path 0 i))})
+(fun {p9.base path} {if (eq path "/") "/" (substring path (1+ (last-index-of path "/")))})
+
+(fun {p9.do fs what} {(hash-get fs what)})      ; (an fs's function: ((p9.do fs :stat) path))
+
+; A client's state: its file server, its message size (NIL before its Tversion), its fids; and the server's qids, a
+; number for each path (they're the file server's: two clients' are the same)
+(fun {p9-session fs} {do
+  ?((not (hash-key? fs :qids)) (hash-put fs [:qids #()]))
+  #([[:fs fs] [:msize 0] [:fids #()]])})
+
+(fun {p9.qid fs path facts} {do
+  =(qids (hash-get fs :qids))
+  ?((not (hash-key? qids path)) (hash-put qids [path (1+ (len qids))]))
+  [(if (hash-get facts :dir) 128 0) (bit-and (or (hash-get facts :mtime) 0) 4294967295) (hash-get qids path)]})
+
+(fun {p9.stat-of fs path facts} {do
+  =({dir time} (hash-get facts :dir) (+ (or (hash-get facts :mtime) 0) 946684800))
+  =(mode (+ (if dir 2147483648 0) (if dir 73 0) 292 (if (or (hash-get facts :write) (hash-get facts :submit)) 146 0)))
+  [0 0 (p9.qid fs path facts) mode time time (if dir 0 (or (hash-get facts :length) 0)) (p9.base path) "grid" "grid" ""]})
+
+(fun {p9.fid conn n} {do
+  =(fid (hash-get (hash-get conn :fids) n))
+  (if (nil? fid) (error "unknown fid") fid)})
+(fun {p9.facts-of fs path} {do =(x ((p9.do fs :stat) path)) (if (nil? x) (p9.fail :noent) x)})
+(fun {p9.free conn n} {
+  if (hash-key? (hash-get conn :fids) n) (error "fid already in use")
+    (if (>= (len (hash-get conn :fids)) 256) (error "too many fids") T)
+})
+
+; The reply to a client's message
+(fun {p9-answer conn msg} {
+  try (p9.do-message conn msg) [:rerror (snd msg) &err]
+})
+
+(fun {p9.do-message conn msg} {do
+  =({type tag fs fids} (fst msg) (snd msg) (hash-get conn :fs) (hash-get conn :fids))
+  ?((and (zero? (hash-get conn :msize)) (neq type :tversion)) (error "version first"))
+  (cond
+    {(eq type :tversion) (do
+      ?((< (thd msg) 256) (error "version: message size too small"))
+      (hash-put conn [:msize (min (thd msg) p9.msize)] [:fids #()])
+      [:rversion tag (hash-get conn :msize) (if (starts-with? (nth 3 msg) "9P2000") "9P2000" "unknown")])}
+    {(eq type :tauth) (error "no authentication needed")}
+    {(eq type :tflush) [:rflush tag]}
+    {(eq type :tattach) (do
+      (p9.free conn (thd msg))
+      =(facts (p9.facts-of fs "/"))
+      (hash-put fids [(thd msg) #([[:path "/"]])])
+      [:rattach tag (p9.qid fs "/" facts)])}
+    {(eq type :twalk) (p9.do-walk conn tag (thd msg) (nth 3 msg) (nth 4 msg))}
+    {(eq type :topen) (p9.do-open conn tag (p9.fid conn (thd msg)) (nth 3 msg))}
+    {(eq type :tcreate) (p9.do-create conn tag (p9.fid conn (thd msg)) (nth 3 msg) (nth 4 msg) (nth 5 msg))}
+    {(eq type :tread) (p9.do-read conn tag (p9.fid conn (thd msg)) (nth 3 msg) (nth 4 msg))}
+    {(eq type :twrite) (p9.do-write conn tag (p9.fid conn (thd msg)) (nth 3 msg) (nth 4 msg))}
+    {(eq type :tclunk) (do
+      =(fid (p9.fid conn (thd msg)))
+      (hash-remove fids (thd msg))
+      ?((hash-get fid :changed) (p9.done ((p9.do fs :write) (hash-get fid :path) (p9.text fid))))
+      ?((hash-get fid :remove) (p9.do-remove fs (hash-get fid :path)))
+      [:rclunk tag])}
+    {(eq type :tremove) (do
+      =(fid (p9.fid conn (thd msg)))
+      (hash-remove fids (thd msg))
+      (p9.do-remove fs (hash-get fid :path))
+      [:rremove tag])}
+    {(eq type :tstat) (do
+      =(path (hash-get (p9.fid conn (thd msg)) :path))
+      [:rstat tag (p9.stat-of fs path (p9.facts-of fs path))])}
+    {(eq type :twstat) (do (p9.fid conn (thd msg)) (if (eq (nth 3 msg) p9.dont-touch) [:rwstat tag] (p9.fail :perm)))}
+    {T (error "not a request")})})
+(fun {p9.done x} {x})       ; (a step's error is its message's; its value nothing)
+
+(fun {p9.do-remove fs path} {do
+  =(facts (p9.facts-of fs path))
+  ?((or (eq path "/") (not (hash-get facts :write)) (not (hash-get (p9.facts-of fs (p9.parent path)) :write))) (p9.fail :perm))
+  (p9.done ((p9.do fs :remove) path))})
+
+(fun {p9.do-walk conn tag n new names} {do
+  =({fs fid} (hash-get conn :fs) (p9.fid conn n))
+  =({path qids lost} (hash-get fid :path) NIL NIL)
+  ?((hash-get fid :mode) (error "already open"))
+  ?((> (len names) 16) (p9.fail :inval))
+  ?((neq n new) (p9.free conn new))
+  (each {name names} (if lost NIL (do
+    =(next (cond {(eq name "..") (p9.parent path)} {(p9.name? name) (p9.join path name)} {T NIL}))
+    =(facts (if next ((p9.do fs :stat) next) NIL))
+    (if (nil? facts) (set! {lost} T) (set! {path qids} next (cons (p9.qid fs next facts) qids))))))
+  ?((and lost (nil? qids)) (p9.fail :noent))
+  ?((not lost) (hash-put (hash-get conn :fids) [new #([[:path path]])]))
+  [:rwalk tag (reverse qids)]})
+
+(fun {p9.do-open conn tag fid mode} {do
+  =({fs path how} (hash-get conn :fs) (hash-get fid :path) (bit-and mode 3))
+  =({facts cut} (p9.facts-of fs path) (bit? mode 4))
+  =({writes reads} (or (eq how 1) (eq how 2) cut) (neq how 1))
+  ?((hash-get fid :mode) (error "already open"))
+  (cond
+    {(hash-get facts :dir) (do
+      ?((or writes (bit? mode 6)) (p9.fail :isdir))
+      (hash-put fid [:entries (filter (fn {x} {x}) (map (fn {name} {do
+        =(p (p9.join path name))
+        =(f (if (p9.name? name) ((p9.do fs :stat) p) NIL))
+        (if f (p9.entry (p9.stat-of fs p f)) NIL)}) ((p9.do fs :list) path)))] [:at 0]))}
+    {(hash-get facts :submit) (hash-put fid [:submit T] [:length 0])}
+    {T (do
+      ?((and (or writes (bit? mode 6)) (not (hash-get facts :write))) (p9.fail :perm))
+      =(text (if cut "" ((p9.do fs :read) path)))
+      (hash-put fid [:pieces [text]] [:length (len text)] [:changed cut])
+      ?((bit? mode 6) (hash-put fid [:remove T])))})
+  (hash-put fid [:mode (cond {(and reads writes) :both} {writes :write} {T :read})])
+  [:ropen tag (p9.qid fs path facts) 0]})
+
+(fun {p9.do-create conn tag fid name perm mode} {do
+  =({fs path} (hash-get conn :fs) (hash-get fid :path))
+  =(facts (p9.facts-of fs path))
+  ?((hash-get fid :mode) (error "already open"))
+  ?((not (hash-get facts :dir)) (p9.fail :notdir))
+  ?((not (p9.name? name)) (p9.fail :inval))
+  ?((not (hash-get facts :write)) (p9.fail :perm))
+  =(new (p9.join path name))
+  ?(((p9.do fs :stat) new) (p9.fail :exist))
+  (p9.done ((p9.do fs :make) new (bit? perm 31)))
+  (hash-put fid [:path new])
+  =(r (p9.do-open conn tag fid (bit-and mode 239)))
+  [:rcreate tag (thd r) 0]})
+
+; What's been written, one string (and kept as one)
+(fun {p9.text fid} {do
+  =(text (str-join (reverse (hash-get fid :pieces))))
+  (hash-put fid [:pieces [text]])
+  text})
+
+(fun {p9.do-read conn tag fid at count} {do
+  =({most mode} (min count (- (hash-get conn :msize) 11)) (hash-get fid :mode))
+  ?((or (nil? mode) (eq mode :write)) (error "not open for reading"))
+  (cond
+    {(hash-key? fid :at) (p9.read-entries tag fid at most)}
+    {(hash-get fid :submit) (do
+      ?((not (hash-key? fid :answer)) (do
+        =(answer ((p9.do (hash-get conn :fs) :submit) (hash-get fid :path) (p9.text fid)))
+        (hash-put fid [:answer answer])))
+      [:rread tag (p9.part (hash-get fid :answer) at most)])}
+    {T [:rread tag (p9.part (p9.text fid) at most)]})})
+(fun {p9.part s at n} {if (>= at (len s)) "" (substring s at (min n (- (len s) at)))})
+
+; A directory's next entries, whole ones: from its start, or where the last read ended
+(fun {p9.read-entries tag fid at most} {do
+  ?((zero? at) (hash-put fid [:at 0] [:left (or (hash-get fid :entries) NIL)]))
+  ?((neq at (hash-get fid :at)) (p9.fail :inval))
+  =({left out size} (hash-get fid :left) NIL 0)
+  ?((and left (> (len (fst left)) most)) (p9.fail :inval))
+  (while (and left (<= (+ size (len (fst left))) most))
+    =({size out left} (+ size (len (fst left))) (cons (fst left) out) (tail left)))
+  (hash-put fid [:at (+ at size)] [:left left])
+  [:rread tag (str-join (reverse out))]})
+
+(fun {p9.do-write conn tag fid at data} {do
+  =({mode size} (hash-get fid :mode) (hash-get fid :length))
+  ?((or (nil? mode) (eq mode :read)) (error "not open for writing"))
+  ?((hash-key? fid :answer) (do                 ; (asked again: something new)
+    (hash-remove fid :answer)
+    (hash-put fid [:pieces NIL] [:length 0])
+    =(size 0)))
+  ?((> at size) (p9.fail :inval))
+  ?((> (+ at (len data)) p9.biggest) (p9.fail :range))
+  (if (eq at size)
+    (hash-put fid [:pieces (cons data (hash-get fid :pieces))] [:length (+ size (len data))])
+    (do
+      =(old (p9.text fid))
+      =(new (str-join [(substring old 0 at) data (if (< (+ at (len data)) size) (substring old (+ at (len data))) "")]))
+      (hash-put fid [:pieces [new]] [:length (len new)])))
+  ?((not (hash-get fid :submit)) (hash-put fid [:changed T]))
+  [:rwrite tag (len data)]})
+
+; Everyone who connects to port answered, till Ctrl-C (or stop?, asked now and then, isn't NIL): a message from each that
+; has one, in turn.  log: a function given each message and its reply
+(def {p9.most-clients} 32)
+(fun {p9-serve port fs log stop?} {do
+  =({listener clients} (announce port) NIL)
+  =(end (fn {c} {do
+    (close (fst c))
+    (set! {clients} (filter (fn {x} {not (eq (fst x) (fst c))}) clients))}))
+  =(turn (fn {c} {try (do
+      =(msg (p9.read (fst c) p9.msize))
+      (if (nil? msg) (end c) (do
+        =(r (p9-answer (snd c) msg))
+        (p9.write (fst c) r)
+        ?(log (log msg r)))))
+    (do ?((eq &code :intr) (p9.again &err &code)) (end c))}))
+  (try (while (not (and stop? (stop?)))
+      (each {s (ready (cons listener (map fst clients)) 1)}
+        (if (eq s listener)
+          (do
+            =(new (accept listener 0))
+            (cond
+              {(nil? new) NIL}
+              {(>= (len clients) p9.most-clients) (close new)}
+              {T (set! {clients} (cons [new (p9-session fs)] clients))}))
+          (turn (find (fn {c} {eq (fst c) s}) clients)))))
+    (do (each {c clients} (close (fst c))) (close listener) (p9.again &err &code)))
+  (each {c clients} (close (fst c)))
+  (close listener)})

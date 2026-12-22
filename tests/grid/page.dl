@@ -1,0 +1,164 @@
+; page.dl - a page: its elements, its code (closed in, and waiting without callbacks), and what its reader does: lib/page.dl
+(use "page")
+
+(fun {made text} {page-open #([[:surf (surf-parse "grid!localhost/docs/x.idml")] [:type "text/idml"] [:text text]])})
+(fun {with code body} {made (str-join ["~idml{~metadata{~title{T}~code{" code "\n}}~document{" body "}}"])})
+(fun {ran p} {do (page-run p 5) p})
+(fun {shown p} {do (page-run p 5) (page-value p :out)})
+(def {out} "~p{~span(id: out){-}}")
+
+; ---- Elements, by their ids (an input's may be its name): their values, and new ones
+(def {p} (with "" (+ out """~form(id: main){~input(type: text, name: who, value: Dan){Name}~input(type: check, name: big){Big?}
+  ~input(type: hidden, name: key, value: 77)~input(type: text){not sent}~input(type: button, action: submit){Go}}""")))
+(check (p :title) "T")
+(check (page-value p :out) "-")
+(check (page-value p :who) "Dan")
+(check (page-value p :main) #({{:who "Dan"} {:big NIL} {:key "77"}}))
+(page-set p :who "Ann") (page-set p :big T) (page-set p :out "new")
+(check (page-value p :main) #({{:who "Ann"} {:big T} {:key "77"}}))
+(check (page-value p :out) "new")
+(page-set p :out 5)
+(check (page-value p :out) "5")
+(page-set p :out {"see " {:b NIL "this"} {:link {{:surf "/a"}} "one"}})
+(check (page-value p :out) "see thisone")
+(check-error (page-set p :none 5) "The page has no element none")
+(check-error (page-set p :out #()) "An element's value is a text, a number or a list of them and elements")
+(check-error (page-set p :out {{:b 5 "x"}}) "An element's value is a text, a number or a list of them and elements")
+
+; ---- Code: in the metadata it's run (in the document it's shown), with the page's elements and no more of the program's
+(check (shown (with "(set-value :out (+ \"1 + 1 is \" (to-str (+ 1 1))))" out)) "1 + 1 is 2")
+(check (shown (with "" "~p{~span(id: out){-}} ~code{(set-value :out \"ran\")}")) "-")
+(check (shown (with "(set-value :out (str-upper (value :out)))" "~p{~span(id: out){abc}}")) "ABC")
+(check (shown (with "(set-value :out (surf))" out)) "grid!localhost/docs/x.idml")
+(check ((ran (with "(alert \"one\") (alert 2) (set-attr :out :colour \"red\") (alert (attr :out :colour))" out)) :alerts) {"one" "2" "red"})
+(check (shown (with "; a remark at the end\n(set-value :out 1) ; so" out)) "1")
+(each {name {load open read-file write-file ls sh spawn print write env sleep key on-note base digits dial new-scope pid
+    page-open page-set grid.select p9-connect events-on read-line remove}}
+  (check ((ran (with (format "(set-value :out \"in\") ({} 1)" (to-str name)) out)) :alerts)
+    [(format "Unbound Symbol '{}'" (to-str name))]))
+; ... an error's an alert, and the rest goes on
+(def {p} (ran (with "(on :a :press (fn {e d} {error \"oh\"})) (on :b :press (fn {e d} {set-value :out \"b\"})) (nonsense)"
+  (+ out "~input(type: button, id: a){A} ~input(type: button, id: b){B}"))))
+(check (p :alerts) {"Unbound Symbol 'nonsense'"})
+(page-act p :a :press) (page-act p :b :press)
+(check (shown p) "b")
+(check (p :alerts) {"Unbound Symbol 'nonsense'" "oh"})
+(check-error (with "(a" out))
+; ... one that takes too long is stopped, and so is all the page's code
+(def {p} (ran (with "(on :a :press (fn {e d} {while T})) (every 0.05 (fn {} {set-value :out \"tick\"}))" (+ out "~input(type: button, id: a){A}"))))
+(page-act p :a :press)
+(def {from} (clock))
+(page-run p 5)
+(check (< (- (clock) from) 4) T)
+(check (p :alerts) {"Out of time: more than 2000 ms" "The page's code has been stopped"})
+(page-set p :out "-")
+(check (shown p) "-")
+
+; ---- What the reader does: press, change, submit, follow
+(def {log-to} "(def {said} NIL) (fun {say x} {do (set! {said} (join said [x])) (set-value :out (repr said))})")
+(def {p} (ran (with (+ log-to """(on :main :submit (fn {form data} {say [form data]})) (on :who :change (fn {e d} {say d}))
+    (on :b :press (fn {e d} {say e})) (on :there :follow (fn {e d} {say d})) (on :page :load (fn {e d} {say :loaded}))""")
+  (+ out """~form(id: main){~input(type: text, name: who){Name}~input(type: button, action: submit, id: go){Go}}
+    ~input(type: button, id: b){B} ~link(id: there, surf: ../y){y}"""))))
+(check (shown p) "{:loaded}")
+(page-act p :b :press)
+(page-act p :who :change "Dan")
+(page-act p :go :press)
+(page-act p :there :follow)
+(check (shown p) "{:loaded :b \"Dan\" {:main <hash>{{:who \"Dan\"}}} \"grid!localhost/y\"}")
+(check (p :go) NIL)
+(check (p :alerts) NIL)
+
+; ---- Waiting in the page's code: for an event, for a time, for nothing in particular
+(def {p} (ran (with "(set-value :out (+ (await :b :press) (await :who :change))) (nap 0.01) (set-value :out (str-upper (value :out)))"
+  (+ out "~input(type: button, id: b){B} ~input(type: text, name: who){}"))))
+(check (shown p) "-")
+(page-act p :b :press "x") (page-act p :who :change "y")
+(check (shown p) "XY")
+(check (shown (with "(on :page :load (fn {e d} {do (each {i {1 2 3}} (nap 0.01) (set-value :out (+ (value :out) (to-str i)))) }))" out)) "-123")
+(check (shown (with "(set-value :out (repr (await-any {{:out :press}} 0.02)))" out)) "NIL")
+(check (shown (with "(def {n} 0) (def {id} (every 0.05 (fn {} {do (def {n} (+ n 1)) (set-value :out n) (if (eq n 3) (cancel id))})))" out)) "3")
+
+; ---- The keys and notes are the browser's: a page's names for its elements can't take them
+(def {p} (ran (with "(on :keys :press (fn {e d} {set-value :out d})) (on :notes :interrupt (fn {e d} {set-value :out d}))" out)))
+(check (events.asked? (p :events) :keys :press) NIL)
+(check-error (page-act (ran (with "(on T :press (fn {e d} {1}))" out)) :none :press) "The page has no element none")
+(check ((ran (with "(on T :press (fn {e d} {1}))" out)) :alerts) {"'on' expects an element's id, an atom"})
+
+; ---- The grid from a page: no callbacks
+(def {dir} (format "{}/page-{}" (or $TEMP $TMPDIR "/tmp") (pid)))
+(mkdir dir) (mkdir (+ dir "/notes"))
+(write-file (+ dir "/index.idml") """~idml{~metadata{~title{Hello}~code{
+    (on :main-form :submit (fn {element event} {
+      set-value :greeting-span (grid :submit "/greeting" (value element))}))}}
+  ~document{~h1{Hello}
+    ~form(id: main-form){~input(type: text, name: name){What's your name?} ~input(type: button, action: submit, id: go){Go!}}
+    ~p{~span(id: greeting-span){}}
+    ~form(id: plain, surf: /echo, method: submit){~input(type: hidden, name: x, value: 1) ~input(type: button, action: submit, id: go2){Send}}
+    ~link(surf: two.idml, id: next){next} ~link(surf: none.idml, id: lost){lost}}}""")
+(write-file (+ dir "/two.idml") "~h1{Two}")
+(def {port} (+ 20000 (random 20000)))
+(def {server} (spawn "danlang" (+ grid-dir "serve.dl") (to-str port) dir))
+(def {tries} 0)
+(while (and (< tries 50) (nil? (try (do (close (dial "localhost" port)) T) NIL))) (def {tries} (+ tries 1)) (sleep 1/10))
+(def {at} (format "grid!localhost:{}/" port))
+(def {p} (ran (page-open (grid :select at))))
+(check (p :title) "Hello")
+(page-act p :name :change "Dan")
+(page-act p :go :press)
+(page-run p 5)
+(check (page-value p :greeting-span) "Hello, Dan")
+(check (p :alerts) NIL)
+; a form with no code to take it is sent, as its method says, and the answer is the page to go to; a link's is there
+(page-act p :go2 :press) (page-run p 5)
+(check (hash-get (p :go) :text) "(hash {:x \"1\"})")
+(page-act p :next :follow) (page-run p 5)
+(check (hash-get (p :go) :text) "~h1{Two}")
+(hash-put p {:go NIL})
+(page-act p :lost :follow) (page-run p 5)
+(check (p :go) NIL)
+(check (p :alerts) [(+ at "none.idml: No such file or directory")])
+
+(fun {here code} {ran (page-open #([[:surf (surf-parse at)] [:type "text/idml"] [:text (str-join ["~idml{~metadata{~code{" code "}}~document{" out "}}"])]]))})
+; several at once, each of them waited for in its place; and what's made of them in any code: in map, in a loop
+(check (page-value (here """(def {got} NIL) (fun {ask x} {do (def {got} (cons (grid :submit "/echo" x) got)) (set-value :out (str-join (sort got)))})
+  (start {ask "a"}) (start {ask "b"}) (start {ask "c"})""") :out) "abc")
+(check (page-value (here "(set-value :out (str-join (map (fn {x} {grid :submit \"/echo\" x}) {\"x\" \"y\" \"z\"}) \"-\"))") :out) "x-y-z")
+; an error is caught where it was asked
+(check (page-value (here "(set-value :out (try (grid :select \"/none\") (+ \"no: \" (repr &code))))") :out) "no: :noent")
+(check ((here "(grid :select \"/none\")") :alerts) [(+ at "none: No such file or directory")])
+; documents made and changed, where its host lets it
+(check (page-value (here "(grid :create \"/notes/a\" \"1\") (grid :update \"/notes/a\" \"2\") (set-value :out (grid :select \"/notes/a\")) (grid :delete \"/notes/a\")") :out) "2")
+(check (ls (+ dir "/notes")) NIL)
+; ... and only with the host it's from, so many times till its reader does something
+(check ((here "(grid :select \"grid!elsewhere/x\")") :alerts) {"grid!elsewhere/x: a page may ask only the host it's from"})
+(check ((here (format "(grid :select \"grid!localhost:{}/x\")" (1+ port))) :alerts) [(format "grid!localhost:{}/x: a page may ask only the host it's from" (1+ port))])
+(check ((here "(dotimes {i 30} (grid :submit \"/echo\" \"x\")) (set-value :out \"all\")") :alerts) {"The page has asked too much (20 times since its reader did anything)"})
+; its reader is taken to another page by (go surf)
+(def {p} (here "(go \"/two.idml\")"))
+(check (hash-get (p :go) :text) "~h1{Two}")
+(def {p} (here "(go \"/none\") (go \"/none2\") (go \"/two.idml\")"))        ; (the last)
+(check [(hash-get (p :go) :text) (p :alerts)] {"~h1{Two}" NIL})
+
+(kill server) (def {server} NIL)
+(each {f {"/index.idml" "/two.idml" "/notes" ""}} (remove (+ dir f)))
+
+; ---- Pages of other kinds
+(def {p} (page-open #([[:surf (surf-parse "grid!a/x.txt")] [:type "text/plain"] [:text "a ~b{c}\n  d"]])))
+(check (idml-write (p :items)) "~pre{a ~~b~{c~}\n  d}\n")
+(check (p :title) "grid!a/x.txt")
+(check-error (page-open #([[:surf (surf-parse "grid!a/x.png")] [:type "image/png"] [:text "..."]])) "grid!a/x.png: it's image/png, which can't be shown")
+
+; ---- As text for a terminal: its lines, and what a reader can act on by number
+(def {p} (made """~idml{~metadata{~title{A page}}~document{~h1{Head}
+  Some text that goes on for a while, and has a ~link(surf: /a){link} in it.
+
+  ~list{~item{one} ~item{two}}~hr()~pre{ as  it
+ is }
+  ~form{~input(type: text, name: who, value: Dan){Name} ~input(type: check, name: big){Big} ~input(type: hidden, name: h) ~input(type: button){Go}}}}"""))
+(def {seen} (page-text p 30))
+(check (fst seen) "Head\n====\n\nSome text that goes on for a\nwhile, and has a link[1] in\nit.\n\n* one\n* two\n\n------------------------------\n\n as  it\n is \n\nName: [Dan][2]\nBig: [ ][3]\n<Go>[4]\n")
+(check (map fst (snd seen)) {:link :text :check :button})
+; what a page's text can't do to a terminal
+(check (contains? (fst (page-text (made (+ "~p{a" (code-char 27) "[2Jb" (code-char 155) "c" (code-char 7) "}")) 40)) (code-char 27)) NIL)
+(check (fst (page-text (made (+ "~p{a" (code-char 27) "[2Jb" (code-char 155) "c" (code-char 7) "}")) 40)) "a[2Jbc\n")

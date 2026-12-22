@@ -9,7 +9,9 @@ public partial class Builtins
     private const int Any = int.MaxValue;
     private static readonly Dictionary<string, (int Min, int Max)> Arity = new() {
         ["fn"] = (2, 2), ["fun"] = (2, 2), ["def"] = (1, Any), ["set"] = (1, Any), ["set!"] = (1, Any),
-        ["let"] = (1, Any), ["do"] = (0, Any), ["fexpr"] = (2, 2), ["gensym"] = (0, 1),
+        ["let"] = (1, Any), ["do"] = (0, Any), ["fexpr"] = (2, 2), ["gensym"] = (0, 1), ["new-scope"] = (1, 2), ["prompt"] = (0, Any), ["pause"] = (1, 1), ["new-key"] = (0, 0),
+        ["seal"] = (2, 2), ["unseal"] = (2, 2), ["freeze"] = (1, 1), ["thaw"] = (1, 2),
+        ["dial"] = (2, 3), ["announce"] = (1, 1), ["accept"] = (1, 2), ["ready"] = (1, 2),
         ["list"] = (0, Any), ["head"] = (1, 1), ["tail"] = (1, 1), ["init"] = (1, 1), ["end"] = (1, 1),
         ["join"] = (1, Any), ["eval"] = (1, 1), ["len"] = (1, 1), ["item-at"] = (2, 2), ["subset"] = (2, 3),
         ["reverse"] = (1, 1), ["range"] = (1, 3), ["sort"] = (1, 2),
@@ -67,7 +69,7 @@ public partial class Builtins
     };
     private static readonly HashSet<string> Special = new() {
         "def", "set", "set!", "let", "do", "eval", "if", "and", "or", "while", "each", "dotimes", "try", "<=>",
-        "output-of", "defined?", "expr?",
+        "output-of", "defined?", "expr?", "prompt",
     };
     // The ordinary built-ins given an error as a value, not stopped by it: they look at values, errors too
     private static readonly HashSet<string> TakesErrors = new() {
@@ -188,7 +190,7 @@ public partial class Builtins
         if (a.Count != 1) return TailStep.Done(LVal.Err("Incorrect number of parameters passed to 'eval'"));
         LVal x =  a.Pop(0, e);
         if (x.IsErr) return TailStep.Done(x);
-        var scope = x.Scope ?? e;
+        var scope = x.ScopeFor(e);
         if (x.IsQExpr) return TailStep.RunCode(scope, x);
         if (!x.IsSExpr && !x.IsSym) return TailStep.Done(x);
         return TailStep.Next(scope, x);
@@ -404,6 +406,16 @@ public partial class Builtins
     }
 
     private static LVal SpaceShip(LEnv e, LVal a) {
+        if (a.Count < 2) return LVal.Err("Too few parameters passed to '<=>' operator");
+        for (var i = 1; i < a.Count; ++i) if (!a[i].IsQExpr) return LVal.Err("Operator '<=>' received one or more invalid case blocks (not QExpr)");
+        var cmp = a.Pop(0, e);
+        if (cmp.IsErr) return cmp;
+        return ShipClause(cmp, a.Cells!, out var v)?.Eval(e) ?? v;
+    }
+
+    // The expression of the case block a number's sign picks; null: v is <=>'s value (NIL: none does; or an error)
+    internal static LVal? ShipClause(LVal cmpVal, IReadOnlyList<LVal> clauses, out LVal v) {
+        v = LVal.NIL();
         bool IsMatch(Num n, LVal l) {
             if (l.Count == 1) return true;
             switch (l[0].SymVal) {
@@ -426,30 +438,29 @@ public partial class Builtins
             }
         }
 
-        if (a.Count < 2) return LVal.Err("Too few parameters passed to '<=>' operator");
-
-        for (var i = 1; i < a.Count; ++i) if (!a[i].IsQExpr) return LVal.Err("Operator '<=>' received one or more invalid case blocks (not QExpr)");
-
-        var cmpVal = a.Pop(0, e);
-        if (cmpVal.IsErr) return cmpVal;
-        if (!cmpVal.IsNum) return LVal.Err("First parameter to '<=>' must evaluate to a Number");
+        if (!cmpVal.IsNum) {
+            v = LVal.Err("First parameter to '<=>' must evaluate to a Number");
+            return null;
+        }
 
         var cmp = cmpVal.NumVal;
         if (cmp != null) {
-            var i = 0;
-            while (a.Count > 0) {
-                var c = a.Pop(0);
-                if (a.Count != 0 && c.Count < 2) return LVal.Err("All but last body block of a '<=>' operator must have comparator");
-                try {
-                    if (IsMatch(cmp, c)) return c[c.Count - 1].Eval(e);
-                } catch (InvalidOperationException ex) {
-                    return LVal.Err(ex.Message);
+            for (int i = 0; i < clauses.Count; i++) {
+                var c = clauses[i];
+                if (i < clauses.Count - 1 && c.Count < 2) {
+                    v = LVal.Err("All but last body block of a '<=>' operator must have comparator");
+                    return null;
                 }
-                ++i;
+                try {
+                    if (IsMatch(cmp, c)) return c[c.Count - 1];
+                } catch (InvalidOperationException ex) {
+                    v = LVal.Err(ex.Message);
+                    return null;
+                }
             }
         }
 
-        return LVal.NIL();
+        return null;
     }
 
     // The file 'load' means by name: as it is, or with .dl added; then, for a bare name, in lib/, and in the lib/
@@ -502,7 +513,7 @@ public partial class Builtins
 
                 // a file's expressions are top level: the global environment's (the code shared, frozen)
                 foreach (var x in exprs.Cells!) {
-                    lastExpr = x.Eval(e.Root);
+                    lastExpr = Machine.Always ? Machine.Eval(x, e.Root) : x.Eval(e.Root);
                     if (lastExpr.IsErr) return LVal.ErrFrom(lastExpr, $"{FromHost(filename)}: {lastExpr.ErrVal}");
                     if (lastExpr.IsExit) throw new ExitException(lastExpr.ExitCode);
                 }
@@ -855,6 +866,7 @@ public partial class Builtins
         var f = Whole(val.Pop(0), "fib", "n", out var v);
         if (f.IsErr) return f;
         if (v < 0) return LVal.Err("'fib' parameter 'n' cannot be negative");
+        Limits.Bits((double)v * 0.7);
         var n = (ulong)v;
         BigInteger a = 0;
         BigInteger b = 1;
@@ -1074,7 +1086,7 @@ public partial class Builtins
     // e), anything else as it is
     private static LVal RunCode(LEnv e, LVal v) {
         if (!v.IsQExpr) return v;
-        return LVal.EvalCode(v.Scope ?? e, v);
+        return LVal.EvalCode(v.ScopeFor(e), v);
     }
 
     // An unevaluated argument evaluated: a Q-expression run as code (here), anything else evaluated
@@ -1154,7 +1166,7 @@ public partial class Builtins
         var last = a.Pop(0);
         if (last.IsSExpr) return TailStep.Next(scope, last);
         if (!last.IsQExpr) return TailStep.Done(last.Eval(scope));
-        return TailStep.RunCode(last.Scope ?? scope, last);
+        return TailStep.RunCode(last.ScopeFor(scope), last);
     }
 
     // A let's body expression: a Q-expression run, anything else's value
@@ -1402,6 +1414,7 @@ public partial class Builtins
         var n = StrArg(e, a, "str-replace");
         if (n.IsErr) return n;
         if (o.StrVal.Length == 0) return LVal.Err("'str-replace' cannot replace an empty String");
+        if (n.StrVal.Length > o.StrVal.Length) Limits.Bytes(2.0 * s.StrVal.Length / o.StrVal.Length * n.StrVal.Length);
         return LVal.Str(s.StrVal.Replace(o.StrVal, n.StrVal, StringComparison.Ordinal));
     }
 
@@ -1415,7 +1428,11 @@ public partial class Builtins
             if (s.IsErr) return s;
             sep = s.StrVal;
         }
-        return LVal.Str(string.Join(sep, l.Cells!.Select(c => c.ToDisplay())));
+        var texts = l.Cells!.Select(c => c.ToDisplay()).ToArray();
+        double size = (double)sep.Length * texts.Length;
+        foreach (var t in texts) size += t.Length;
+        Limits.Bytes(2 * size);
+        return LVal.Str(string.Join(sep, texts));
     }
 
     // (str-chars s): the string's characters, a list
@@ -1441,6 +1458,7 @@ public partial class Builtins
             if (p.StrVal.Length != 1) return LVal.Err($"'{fn}' pads with one character");
             c = p.StrVal[0];
         }
+        Limits.Bytes(2.0 * n);
         return LVal.Str(left ? s.StrVal.PadLeft(n, c) : s.StrVal.PadRight(n, c));
     }
 
@@ -1451,6 +1469,7 @@ public partial class Builtins
         var v = IntArg(e, a, "str-repeat", out var n);
         if (v.IsErr) return v;
         if (n < 0) return LVal.Err("'str-repeat' count cannot be negative");
+        Limits.Bytes(2.0 * n * s.StrVal.Length);
         return LVal.Str(string.Concat(Enumerable.Repeat(s.StrVal, n)));
     }
 
@@ -1565,7 +1584,12 @@ public partial class Builtins
             args[i] = a.Pop(0);
             if (args[i].IsErr) return args[i];
         }
-        return op(s.StreamValue!, args);
+        try {
+            return op(s.StreamValue!, args);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException) {
+            return SysErr(ex);
+        }
     }
 
     // (print-to s args...) and (write-to s args...): print's and write's output, to a stream
@@ -1625,6 +1649,14 @@ public partial class Builtins
         AddTailForm(e, "do", DoStep);
         AddBuiltin(e, "fexpr", Fexpr);
         AddBuiltin(e, "gensym", Gensym);
+        AddBuiltin(e, "prompt", PromptForm);      // (Machine.cs)
+        AddBuiltin(e, "pause", PauseFn);
+        AddBuiltin(e, "new-key", NewKey);         // (Snapshot.cs)
+        AddBuiltin(e, "seal", Seal);
+        AddBuiltin(e, "unseal", Unseal);
+        AddBuiltin(e, "new-scope", NewScope);     // (Scopes.cs)
+        AddBuiltin(e, "freeze", Freeze);          // (Wire.cs)
+        AddBuiltin(e, "thaw", Thaw);
         
         // list functions
         AddBuiltin(e, "list", List);

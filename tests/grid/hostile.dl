@@ -1,0 +1,65 @@
+; hostile.dl - pages that mean harm, or do it: what they can't get at, take up, or hold up
+(use "page")
+
+(def {gone} NIL)
+(fun {made code body} {page-open #([[:surf (surf-parse "grid!localhost:1/x.idml")] [:type "text/idml"]
+  [:text (str-join ["~idml{~metadata{~code{" code "\n}}~document{" body "}}"])]])})
+(def {body} "~p{~span(id: out){-}} ~input(type: button, id: b){B} ~form(id: f){~input(type: text, name: who){}}")
+(fun {ran code} {do =(p (made code body)) (page-run p 4) p})
+(fun {out code} {page-value (ran code) :out})
+(fun {alerts code} {(ran code) :alerts})
+(def {stopped} "The page's code has been stopped")
+; it's over in good time, whatever the page does
+(def {quick} (fexpr {x} {do =(from (clock)) =(v (eval x)) (check (< (- (clock) from) 6) T) v}))
+
+; ---- The program's own functions and variables: a page may call what it's given, and see nothing of how it's made
+(def {outside} "'freeze': it has a function from outside the scope")
+(each {name {set-value page.ask page.on page.alert idml-read}} (check (alerts (format "(set-value :out (freeze {}))" (to-str name))) [outside]))
+(check (alerts "(set-value :out (freeze [1 value]))") [outside])
+(check (alerts "(set-value :out (freeze #([[:a value]])))") [outside])
+(check (alerts "(set-value :out (freeze (fn {} {let {{v value}} v})))") NIL)
+(check (alerts "(let {{v value}} (set-value :out (freeze (fn {x} {v x}))))") [outside])
+(check (alerts "(grid :submit \"/x\" value)") [outside])
+(check (alerts "(grid :submit \"/x\" [value])") [outside])
+(check (contains? (out "(set-value :out (repr value))") "page") NIL)
+(check (contains? (str-join (alerts "(alert value) (alert [value])")) "page") NIL)
+; ... in the rest of a run they're names alone
+(check (out "(set-value :out (prompt (list 1 (pause (fn {k} {freeze k})))))") "(run {(code list 1 (pause (fn {k} {freeze k})))} {{:call 1 0 2 (the list) 1}})")
+(check (alerts "(thaw \"(run NIL NIL)\")") {"'thaw': there's code in it, and no scope to put it in: (run NIL NIL)"})
+; ... nor can it put its own in their place
+(ran "(def {page.show} 5) (def {idml-text} 5) (def {surf-parse} 5) (def {eval} 5) (fun {page.value x} {\"mine\"})")
+(check (out "(def {idml-text} (fn {x} {\"mine\"})) (def {gone} T) (set-value :out (value :out))") "-")
+(check gone NIL)
+(check (alerts "(eval (read \"(sh \\\"echo out\\\")\"))") {"Unbound Symbol 'sh'"})
+(check (alerts "(map (fn {x} {eval x}) {{sh \"echo out\"}})") {"Unbound Symbol 'sh'"})
+
+; ---- What it takes up: a time, a memory, so many of each thing
+(check (quick (alerts "(while T)")) ["Out of time: more than 2000 ms" stopped])
+(check (quick (alerts "(try (while T) (while T))")) ["Out of time: more than 2000 ms" stopped])
+(check (quick (alerts "(def {s} \"0123456789\") (while T (def {s} (+ s s)))")) ["Out of memory: more than 64 MB" stopped])
+(check (quick (alerts "(set-value :out \"0123456789\") (every 0.05 (fn {} {set-value :out (+ (value :out) (value :out) (value :out) (value :out))}))"))
+  ["Out of memory: more than 64 MB" stopped])
+(check (quick (len (alerts "(dotimes {i 5000} (alert i))"))) 1000)
+(check (quick (alerts "(dotimes {i 5000} (after 100 (fn {} {1})))")) {"The page waits for too much"})
+(check (quick (alerts "(dotimes {i 5000} (on :b :press (fn {e d} {1})))")) {"The page waits for too much"})
+(check (quick (alerts "(dotimes {i 5000} (start {await :b :press}))")) {"The page waits for too much"})
+(def {p} (made "(dotimes {i 5000} (go (format \"grid!127.0.0.1:1/{}\" i)))" body))
+(quick (page-run p 9))
+(check (p :alerts) {"The page has asked too much (20 times since its reader did anything)" "grid!127.0.0.1:1/19: 127.0.0.1: connection refused"})
+; ... and what always has more to do lets others have their turn: page-run's time is up when it's up
+(def {p} (made "(fun {again} {after 0 again}) (again) (every 0 (fn {} {set-value :out (random 1000)}))" body))
+(def {from} (clock))
+(page-run p 0.2)
+(check (< (- (clock) from) 1) T)
+
+; ---- A document as deep as can be, or that says what it isn't
+(def {deep} (quick (try (page-text (made "" (+ (str-repeat "~b{" 3000) "x" (str-repeat "}" 3000))) 40) [&err])))
+(check (or (contains? (fst deep) "x") (starts-with? (fst deep) "grid!localhost:1/x.idml: ")) T)
+(def {p} (made "" "~link(surf: \"pond!a/b\"){a} ~link(surf: \"grid!a b\"){b} ~input(type: \"\e[2J\", name: \"\e[2J\", value: \"\e[2J\"){\e[2J}"))
+(check (contains? (fst (page-text p 40)) "\e") NIL)
+(page-act p :auto-1 :follow) (page-run p 1)
+(check (p :alerts) {"pond!a/b: the grid's SURFs start with grid!"})
+(check-error (page-act p :auto-2 :follow) "'grid!a b' isn't a SURF: no host in it")
+(check (alerts "(set-value :out {{:b NIL {:c 5}}}) ") {"An element's value is a text, a number or a list of them and elements"})
+(check (alerts "(set-attr :b :id \"out\")") {"'set-attr' can't set that"})
+(check (alerts "(go 5)") {"A SURF is a text"})

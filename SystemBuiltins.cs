@@ -16,6 +16,7 @@ public partial class Builtins
         {"isdir", "is a directory"}, {"notempty", "directory not empty"}, {"badf", "bad file descriptor"},
         {"nospc", "disk full"}, {"rofs", "read-only"}, {"io", "i/o error"}, {"noexec", "not a program"},
         {"eof", "end of file"}, {"srch", "no such task"}, {"child", "no such child"},
+        {"timedout", "timed out"}, {"refused", "connection refused"}, {"nohost", "no such host"},
     };
 
     // Text between danlang and the host: danlang's characters are bytes (0-255), the host's text UTF-16, so a host's
@@ -34,7 +35,7 @@ public partial class Builtins
     }
 
     // A .NET exception as the Hydra's error
-    public static LVal SysErr(Exception ex, string? name = null) => ex switch {
+    public static LVal SysErr(Exception ex, string? name = null) => NetErr(ex, name) ?? ex switch {
         FileNotFoundException or DirectoryNotFoundException => SysErr("noent", name),
         UnauthorizedAccessException => SysErr("perm", name),
         PathTooLongException => SysErr("nametoolong", name),
@@ -182,14 +183,16 @@ public partial class Builtins
 
     // A program started: its name, its arguments; its input given (or the console's), its output taken (or the console's)
     private static Process StartProgram(string prog, IEnumerable<string> args, string? input, bool takeOutput) {
-        var psi = new ProcessStartInfo(prog) {
-            UseShellExecute = false,
-            RedirectStandardInput = input != null,
-            RedirectStandardOutput = takeOutput,
-            StandardInputEncoding = input != null ? Encoding.Latin1 : null,
-            StandardOutputEncoding = takeOutput ? Encoding.Latin1 : null,
-        };
+        var psi = new ProcessStartInfo(prog);
         foreach (var arg in args) psi.ArgumentList.Add(arg);
+        return Started(psi, input, takeOutput);
+    }
+    private static Process Started(ProcessStartInfo psi, string? input, bool takeOutput) {
+        psi.UseShellExecute = false;
+        psi.RedirectStandardInput = input != null;
+        psi.RedirectStandardOutput = takeOutput;
+        psi.StandardInputEncoding = input != null ? Encoding.Latin1 : null;
+        psi.StandardOutputEncoding = takeOutput ? Encoding.Latin1 : null;
         var p = Process.Start(psi) ?? throw new FileNotFoundException();
         if (input != null) {
             p.StandardInput.Write(input);
@@ -198,9 +201,11 @@ public partial class Builtins
         return p;
     }
 
-    // The shell a line goes to: rc on the Hydra; cmd here, or sh
-    private static (string, string[]) Shell(string line) =>
-        OperatingSystem.IsWindows() ? ("cmd.exe", new[] {"/c", line}) : ("/bin/sh", new[] {"-c", line});
+    // A line run by the shell: rc on the Hydra; cmd here, or sh.  cmd is given it as it's written, in quotes (/s: it takes
+    // those two off, and no others): its quotes aren't a program's arguments', a \" in it means nothing
+    private static Process StartShell(string line, string? input, bool takeOutput) =>
+        OperatingSystem.IsWindows() ? Started(new ProcessStartInfo("cmd.exe", "/s /c \"" + line + "\""), input, takeOutput)
+            : StartProgram("/bin/sh", new[] {"-c", line}, input, takeOutput);
 
     private static string ArgText(LVal v) => ToHost(v.ToDisplay());
 
@@ -253,13 +258,17 @@ public partial class Builtins
     private static string Digits(BigInteger n, int b, int width) {
         var neg = n < 0;
         if (neg) n = -n;
-        var sb = new StringBuilder();
+        Limits.Bytes(2.0 * width);
+        var digits = new List<char>();                  // (last first)
         do {
-            sb.Insert(0, "0123456789ABCDEF"[(int)(n % b)]);
+            LVal.Poll();
+            digits.Add("0123456789ABCDEF"[(int)(n % b)]);
             n /= b;
         } while (n > 0);
-        while (sb.Length < width) sb.Insert(0, '0');
-        return (neg ? "-" : "") + sb;
+        while (digits.Count < width) digits.Add('0');
+        if (neg) digits.Add('-');
+        digits.Reverse();
+        return new string(digits.ToArray());
     }
 
     // A string's bytes (its characters' codes, each 0-255)
@@ -340,6 +349,8 @@ public partial class Builtins
     }
 
     public static void AddSystemBuiltins(LEnv e) {
+        AddNetBuiltins(e);      // (NetBuiltins.cs)
+
         // ---- files and directories
         AddBuiltin(e, "read-file", (e, a) => SysOp(e, a, "read-file", x => {
             var p = PathOf(x[0], "read-file");
@@ -422,14 +433,12 @@ public partial class Builtins
             return LVal.Number(p.ExitCode);
         }));
         AddBuiltin(e, "sh", (e, a) => SysOp(e, a, "sh", x => {
-            var (prog, args) = Shell(ToHost(x[0].ToDisplay()));
-            var p = StartProgram(prog, args, x.Length > 1 ? x[1].ToDisplay() : null, false);
+            var p = StartShell(ToHost(x[0].ToDisplay()), x.Length > 1 ? x[1].ToDisplay() : null, false);
             p.WaitForExit();
             return LVal.Number(p.ExitCode);
         }));
         AddBuiltin(e, "sh-out", (e, a) => SysOp(e, a, "sh-out", x => {
-            var (prog, args) = Shell(ToHost(x[0].ToDisplay()));
-            var p = StartProgram(prog, args, x.Length > 1 ? x[1].ToDisplay() : null, true);
+            var p = StartShell(ToHost(x[0].ToDisplay()), x.Length > 1 ? x[1].ToDisplay() : null, true);
             var output = p.StandardOutput.ReadToEnd();
             p.WaitForExit();
             return LVal.Str(output.Replace("\r\n", "\n"));
@@ -498,7 +507,12 @@ public partial class Builtins
         AddBuiltin(e, "bit-or",  (e, a) => Bits(e, a, "bit-or", BigInteger.Zero, (p, q) => p | q));
         AddBuiltin(e, "bit-xor", (e, a) => Bits(e, a, "bit-xor", BigInteger.Zero, (p, q) => p ^ q));
         AddBuiltin(e, "bit-not", (e, a) => SysOp(e, a, "bit-not", x => LVal.Number(-IntOf(x[0], "'bit-not''s argument") - 1)));
-        AddBuiltin(e, "shl", (e, a) => SysOp(e, a, "shl", x => LVal.Number(IntOf(x[0], "'shl''s number") << (int)IntOf(x[1], "'shl''s count"))));
+        AddBuiltin(e, "shl", (e, a) => SysOp(e, a, "shl", x => {
+            var by = (int)IntOf(x[1], "'shl''s count");
+            var n = IntOf(x[0], "'shl''s number");
+            Limits.Bits((double)n.GetBitLength() + by);
+            return LVal.Number(n << by);
+        }));
         AddBuiltin(e, "shr", (e, a) => SysOp(e, a, "shr", x => LVal.Number(IntOf(x[0], "'shr''s number") >> (int)IntOf(x[1], "'shr''s count"))));
         AddBuiltin(e, "bit?", (e, a) => SysOp(e, a, "bit?", x => LVal.Bool(!((IntOf(x[0], "'bit?''s number") >> (int)IntOf(x[1], "'bit?''s bit")) & 1).IsZero)));
         AddBuiltin(e, "hex", (e, a) => SysOp(e, a, "hex", x => LVal.Str(Digits(IntOf(x[0], "'hex''s number"), 16, x.Length > 1 ? (int)IntOf(x[1], "A width") : 1))));

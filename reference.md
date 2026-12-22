@@ -131,7 +131,7 @@ A fixed decimal keeps its places (`(+ 0.5 0.25)` is `0.75`) and prints without z
 
 **Equality** (`eq`): numbers by value whatever their kinds (`(eq 1 1.0)`, `(eq 1/2 0.5)`); characters, strings,
 atoms and symbols by their text (a character isn't a string); lists item by item, and a Q-expression isn't an
-S-expression; T is T; hashes by their entries' keys and values; buffers by their bytes; functions by their formals
+S-expression; T is T; hashes by their entries' keys and values; buffers by their bytes; a stream is itself; functions by their formals
 and body, built-ins by which and the values given them; errors by their messages.  Values of different kinds aren't equal.
 
 **Order** (`cmp`, `<`, `>`, `sort`): by kind first, in this order: numbers, characters, strings, atoms, symbols,
@@ -423,7 +423,7 @@ read-only, `:io` i/o error, `:noexec` not a program, `:eof` end of file, `:srch`
 | `(cd [path])`, `(cwd)` | NIL: the current directory changed (home); or it |
 | `(glob pattern)` | The paths matching, sorted: rc's `*`, `?`, `[...]` (`a-z` ranges, `~` first: none of them) in each part |
 | `(run prog arg...)` | The program's exit code, once it's done |
-| `(sh line [input])`, `(sh-out line [input])` | A command line run by the shell: its exit code; or its output, a string |
+| `(sh line [input])`, `(sh-out line [input])` | A command line run by the shell, which has it as it is, its quotes too: its exit code; or its output, a string |
 | `(spawn prog arg...)`, `(wait task)`, `(kill task)`, `(pid)` | A task started (its number); its exit code once it ends; NIL; this one's number |
 | `(env [name])`, `(setenv name value)`, `(unsetenv name)` | A variable (NIL if none), or a hash of them all; NIL (a list is its items, spaces between) |
 | `(time)`, `(date [t])`, `(date-parts [t])`, `(seconds-of y m d [h mi s])` | Seconds since 2000-01-01; `"YYYY-MM-DD hh:mm:ss"`; a hash of `:year` ... `:weekday`; a time's seconds |

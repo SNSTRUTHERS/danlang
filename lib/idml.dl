@@ -1,0 +1,241 @@
+; idml.dl - IDML, the interlinked document markup language: a grid page's text, read into lists and written again
+;
+;   ~name(attribute: value, ...){content}     an element, with either part or both: ~h1{Hello}, ~hr(), ~link(surf: ...){x}
+;   a blank line                              ends a paragraph, where text stands on its own (in a document, a form)
+;   ~~  ~{  ~}                                the characters themselves; braces that balance need nothing
+;   ~code{...}                                hylang code, as it is to its closing brace
+;
+; Anything else is text, a ~ with no bracket after its name too, so most text files are documents as they are.  An
+; element is read as a list, {:name {{:attribute "value"} ...} content...}, its content strings and elements, and a
+; document a list of them:
+;   (idml-read text)        the document, or the error "line N: ..."
+;   (idml-write document)   its text: reading it gives the document again, whatever its strings hold
+;   (idml-attr element :name), (idml-text element), (idml-find document :name)
+
+; Elements that stand on their own (any other is part of the text round it), and those that hold them: loose text in
+; one is paragraphs
+(def {idml.blocks} #({{:idml T} {:metadata T} {:title T} {:document T} {:code T} {:h1 T} {:h2 T} {:h3 T} {:h4 T} {:h5 T}
+  {:h6 T} {:p T} {:pre T} {:hr T} {:list T} {:item T} {:quote T} {:form T} {:input T}}))
+(def {idml.holders} #({{:idml T} {:metadata T} {:document T} {:list T} {:quote T} {:form T}}))
+
+(fun {idml.space? c} {or (eq c \space) (eq c \lf) (eq c \tab)})
+(fun {idml.one-of? c chars} {>=0 (index-of chars c)})
+(fun {idml.name-of tag} {substring (to-str tag) 1})      ; (:h1's is "h1")
+(fun {idml.name-char? c} {or (alpha? c) (digit? c) (eq c \-)})
+
+; A string without the spaces at its start, or its end
+(fun {idml.ltrim s} {do
+  =(i 0)
+  (while (and (< i (len s)) (idml.space? (char-at s i))) =(i (1+ i)))
+  (substring s i)})
+(fun {idml.rtrim s} {do
+  =(i (len s))
+  (while (and (> i 0) (idml.space? (char-at s (1- i)))) =(i (1- i)))
+  (substring s 0 i)})
+
+; A run of text and elements in it as a paragraph onto the list out (last first); nothing but spaces: none
+(fun {idml.paragraph out run} {
+  if (all? (fn {x} {and (string? x) (eq (str-trim x) "")}) run) out (do
+    =(l run)            ; (last first)
+    ?((string? (fst l)) =(l (cons (idml.rtrim (fst l)) (tail l))))
+    =(l (reverse l))
+    ?((string? (fst l)) =(l (cons (idml.ltrim (fst l)) (tail l))))
+    (cons (join {:p {}} (filter (fn {x} {not (eq x "")}) l)) out))
+})
+
+; A holder's content (last first), its loose text made paragraphs: a line with nothing in it ends one, and so does an
+; element that stands on its own
+(fun {idml.paragraphs items} {do
+  =({out run} NIL NIL)
+  (each {x (reverse items)}
+    (cond
+      {(string? x) (do
+        =(lines (str-split x "\n"))
+        =({k last} 0 (1- (len lines)))
+        (each {line lines} (do
+          (if (and (> k 0) (< k last) (eq (str-trim line) ""))
+            (do (set! {out} (idml.paragraph out run)) (set! {run} NIL))
+            (set! {run} (cond
+              {(or (zero? k) (nil? run)) (cons line run)}
+              {(string? (fst run)) (cons (str-join [(fst run) "\n" line]) (tail run))}
+              {T (cons (+ "\n" line) run)})))
+          (set! {k} (1+ k)))))}
+      {(hash-get idml.blocks (fst x)) (do (set! {out} (cons x (idml.paragraph out run))) (set! {run} NIL))}
+      {T (set! {run} (cons x run))}))
+  (reverse (idml.paragraph out run))})
+
+; Where the string that starts at i ends: its last quote, or end
+(fun {idml.string-end s i end} {
+  if (eq (substring s i (min 3 (- end i))) "\"\"\"")
+    (do
+      =(k (index-of (substring s (+ i 3)) "\"\"\""))
+      (if (neg? k) end (+ i k 5)))
+    (do
+      =(at (1+ i))
+      (while (and (< at end) (neq (char-at s at) \")) =(at (+ at (if (eq (char-at s at) \\) 2 1))))
+      at)
+})
+
+; Where hylang code from i on ends: its own closing brace's place, or NIL.  Strings ("..." and """..."""), characters
+; (\}) and comments (; to the line's end) may hold others
+(fun {idml.code-end s i} {do
+  =({at depth end found} i 0 (len s) NIL)
+  (while (and (not found) (< at end))
+    =(c (char-at s at))
+    (cond
+      {(eq c \\) =(at (1+ at))}
+      {(eq c \;) (while (and (< at end) (neq (char-at s at) \lf)) =(at (1+ at)))}
+      {(eq c \") =(at (idml.string-end s at end))}
+      {(eq c \{) =(depth (1+ depth))}
+      {(eq c \}) (if (zero? depth) =(found at) =(depth (1- depth)))}
+      {T NIL})
+    =(at (1+ at)))
+  found})
+
+(fun {idml.unclosed s i what} {error (format "line {}: {} isn't closed" (len (str-split (substring s 0 i) "\n")) what)})
+
+; The attributes from i on (after the bracket): {them, where what's after their closing bracket starts}, or NIL (no end)
+(fun {idml.attributes s i start name} {do
+  =({at end out more} i (len s) NIL T)
+  (while more
+    =(from at)
+    (while (and (< at end) (not (idml.one-of? (char-at s at) ":=,)"))) =(at (1+ at)))
+    ?((>= at end) (idml.unclosed s start (str-join ["~" name "("])))
+    =({key c value} (str-lower (str-trim (substring s from (- at from)))) (char-at s at) "")
+    ?((or (eq c \:) (eq c \=)) (do
+      =(at (1+ at))
+      (while (and (< at end) (idml.space? (char-at s at))) =(at (1+ at)))
+      (if (and (< at end) (eq (char-at s at) \"))
+        (do
+          =(to (idml.string-end s at end))
+          ?((>= to end) (idml.unclosed s start (str-join ["~" name "("])))
+          =(value (idml.unquote (substring s (1+ at) (- to at 1))))
+          =(at (1+ to))
+          (while (and (< at end) (idml.space? (char-at s at))) =(at (1+ at))))
+        (do
+          =(from at)
+          (while (and (< at end) (not (idml.one-of? (char-at s at) ",)"))) =(at (1+ at)))
+          =(value (str-trim (substring s from (- at from))))))
+      ?((>= at end) (idml.unclosed s start (str-join ["~" name "("])))
+      =(c (char-at s at))))
+    (cond
+      {(and (eq key "") (eq value "") (eq c \)) (nil? out)) NIL}
+      {(or (eq key "") (not (all? idml.name-char? (str-chars key))) (not (idml.one-of? c ",)")))
+        (error (format "line {}: ~{}'s attribute '{}' isn't a name" (len (str-split (substring s 0 start) "\n")) name key))}
+      {T =(out (cons [(to-atom key) value] out))})
+    =(at (1+ at))
+    =(more (eq c \,)))
+  [(reverse out) at]})
+
+; A quoted value's text: \" and \\ (and \ before anything else) the character itself
+(fun {idml.unquote v} {
+  if (contains? v "\\") (do
+    =({at out} 0 NIL)
+    (while (< at (len v))
+      ?((and (eq (char-at v at) \\) (< (1+ at) (len v))) =(at (1+ at)))
+      =(out (cons (char-at v at) out))
+      =(at (1+ at)))
+    (str-join (reverse out)))
+  v
+})
+
+; The element at i (its ~): {it, where what's after it starts}; NIL: no element, a ~ of the text's
+(fun {idml.element s i} {do
+  =({at end} (1+ i) (len s))
+  (while (and (< at end) (idml.name-char? (char-at s at))) =(at (1+ at)))
+  =({name c} (str-lower (substring s (1+ i) (- at i 1))) (if (< at end) (char-at s at) \space))
+  (if (or (eq name "") (not (alpha? (char-at name 0))) (not (or (eq c \() (eq c \{)))) NIL (do
+    =({tag attrs content} (to-atom name) NIL NIL)
+    ?((eq c \() (do
+      =(r (idml.attributes s (1+ at) i name))
+      =({attrs at} (fst r) (snd r))))
+    ?((and (< at end) (eq (char-at s at) \{)) (do
+      =(what (str-join ["~" name "{"]))
+      (if (eq tag :code)
+        (do
+          =(to (idml.code-end s (1+ at)))
+          ?((nil? to) (idml.unclosed s i what))
+          ?((> to (1+ at)) =(content [(substring s (1+ at) (- to at 1))]))
+          =(at (1+ to)))
+        (do
+          =(r (idml.content s (1+ at) T))
+          ?((nil? r) (idml.unclosed s i what))
+          =({content at} (fst r) (snd r))
+          =(content (if (hash-get idml.holders tag) (idml.paragraphs content) (reverse content)))))))
+    [(join [tag attrs] content) at]))})
+
+; Text and elements from i on, to the brace that closes them (inside: they're an element's) or the text's end:
+; {the items (last first), where what's after them starts}, or NIL (no closing brace)
+(fun {idml.content s i inside} {do
+  =({at end depth items text more} i (len s) 0 NIL NIL T)
+  (while (and more (< at end))
+    =(from at)
+    (while (and (< at end) (not (idml.one-of? (char-at s at) "~{}"))) =(at (1+ at)))
+    ?((> at from) =(text (cons (substring s from (- at from)) text)))
+    ?((< at end) (do
+      =(c (char-at s at))
+      (cond
+        {(eq c \~) (do
+          =(next (if (< (1+ at) end) (char-at s (1+ at)) \space))
+          (if (idml.one-of? next "~{}")
+            (do =(text (cons next text)) =(at (+ at 2)))
+            (do
+              =(r (idml.element s at))
+              (if r
+                (do
+                  ?(text =(items (cons (str-join (reverse text)) items)))
+                  =({items text at} (cons (fst r) items) NIL (snd r)))
+                (do =(text (cons "~" text)) =(at (1+ at)))))))}
+        {(and (eq c \}) inside (zero? depth)) (do =(more NIL) =(at (1+ at)))}
+        {T (do
+          =(depth (if (eq c \{) (1+ depth) (max 0 (1- depth))))
+          =(text (cons c text))
+          =(at (1+ at)))}))))
+  ?(text =(items (cons (str-join (reverse text)) items)))
+  (if (and inside more) NIL [items at])})
+
+(fun {idml-read s} {
+  if (string? s)
+    (idml.paragraphs (fst (idml.content (str-replace s "\r\n" "\n") 0 NIL)))
+    (error "'idml-read' expects a string")
+})
+
+(fun {idml.escape s} {str-replace (str-replace (str-replace s "~" "~~") "{" "~{") "}" "~}"})
+
+(fun {idml.write-attribute a} {do
+  ?((not (and (qexpr? a) (eq (len a) 2) (atom? (fst a)) (string? (snd a)) (all? idml.name-char? (str-chars (idml.name-of (fst a))))))
+    (error "'idml-write': an attribute is {:name \"value\"}"))
+  =({key v} (idml.name-of (fst a)) (snd a))
+  (cond
+    {(eq v "") key}
+    {(or (neq (str-trim v) v) (any? (fn {c} {idml.one-of? c ",)\"\\"}) (str-chars v)))
+      (str-join [key ": \"" (str-replace (str-replace v "\\" "\\\\") "\"" "\\\"") "\""])}
+    {T (str-join [key ": " v])})})
+
+(fun {idml.write-item x} {
+  if (string? x) (idml.escape x) (do
+    =({name attrs content} (idml.name-of (fst x)) (snd x) (drop 2 x))
+    =(head (if (or attrs (nil? content))
+      (str-join ["~" name "(" (str-join (map idml.write-attribute attrs) ", ") ")"])
+      (+ "~" name)))
+    (cond
+      {(nil? content) head}
+      {(eq (fst x) :code) (do
+        =(code (str-join content))
+        ?((neq (idml.code-end (+ code "}") 0) (len code)) (error "'idml-write': code whose braces don't balance"))
+        (str-join [head "{" code "}"]))}
+      {(hash-get idml.holders (fst x)) (str-join [head "{\n" (idml-write content) "}"])}
+      {T (str-join (join [head "{"] (map idml.write-item content) ["}"]))}))
+})
+
+(fun {idml-write items} {str-join (map (fn {x} {+ (idml.write-item x) "\n"}) items)})
+
+; An element's attribute (NIL: it has none of the name); its text, with that of the elements in it; and the elements of
+; a name in a list of items, and in those, in the document's order
+(fun {idml-attr x name} {do =(a (find (fn {a} {eq (fst a) name}) (snd x))) (if a (snd a) NIL)})
+(fun {idml-text x} {if (string? x) x (str-join (map idml-text (drop 2 x)))})
+(fun {idml-find items name} {
+  foldl join NIL (map (fn {x} {
+    if (string? x) NIL (join (if (eq (fst x) name) [x] NIL) (idml-find (drop 2 x) name))
+  }) items)
+})

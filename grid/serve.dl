@@ -1,0 +1,45 @@
+; serve.dl - the grid's demonstration site: danlang grid/serve.dl [PORT [-q]], till Ctrl-C (this machine alone can reach it;
+;   -q: what it's asked isn't shown)
+;   and in another window: danlang grid/surf.dl grid!localhost/
+(use "talk")
+(def {here} (do
+  =(cut (max (last-index-of (fst args) "/") (last-index-of (fst args) "\\")))
+  (substring (fst args) 0 (+ cut 1))))
+(def {port} (if (tail args) (val (snd args)) grid.port))
+
+; The conversations' key: one kept, so that a page sent before the server was started again is still good
+(def {key-file} (format "{}/danlang-grid.key" (or $TEMP $TMPDIR "/tmp")))
+(if (not (exists? key-file)) (write-file key-file (new-key)))
+(def {key} (str-trim (read-file key-file)))
+
+(def {greeting} (fn {text} {do
+  =(name (hash-get (thaw text) :name))
+  (if (or (nil? name) (eq (str-trim name) "")) "Hello, whoever you are" (format "Hello, {}" name))}))
+
+; Two conversations, each one function (lib/talk.dl).  The first is the "Arc challenge": a form, a link, what was said
+(def {arc} {
+  (fun {talk} {do
+    =(said (hash-get (ask {{:h1 NIL "Say something"}
+      {:form NIL {:input {{:type "text"} {:name "said"}} "Something"} {:input {{:type "button"} {:action "submit"}} "Say it"}}}) :said))
+    (ask {{:form NIL {:input {{:type "button"} {:action "submit"}} "click here"}}})
+    [[:p NIL "you said: " said] {:p NIL {:link {{:surf "/"}} "Home"}}]})})
+
+; (The number can be read in the page, by one who looks: it's sealed, not hidden)
+(def {guess} {
+  (fun {number text} {try (val (str-trim text)) NIL})
+  (fun {turn note} {
+    number (hash-get (ask [{:h1 NIL "Guess my number"} [:p NIL note]
+      {:form NIL {:input {{:type "text"} {:name "n"}} "From 1 to 100"} {:input {{:type "button"} {:action "submit"}} "Guess"}}]) :n)})
+  (fun {talk} {do
+    =(secret (1+ (random 100)))
+    =({tries n} 1 (turn "I'm thinking of one."))
+    (while (neq n secret)
+      =(n (turn (if (not (num? n)) "That isn't a number." (format "{} is too {}.  That was {}." n (if (< n secret) "low" "high") tries))))
+      =(tries (1+ tries)))
+    [{:h1 NIL "Yes!"} [:p NIL (format "It's {}, in {}." secret tries)]
+      {:p NIL "Go back and guess otherwise, if you like: the page remembers, I don't."} {:p NIL {:link {{:surf "/"}} "Home"}}]})})
+
+(def {site} (grid-site (+ here "site") #([[:write {"/notes"}] [:answers #([
+  ["/greeting" greeting] ["/arc.idml" (grid-talk arc key)] ["/guess.idml" (grid-talk guess key)]])]])))
+(print (format "The grid's demonstration site is at grid!localhost{}/  (Ctrl-C ends it)" (if (eq port grid.port) "" (format ":{}" port))))
+(p9-serve port site (if (elem? "-q" args) NIL (fn {msg reply} {if (elem? (fst msg) {:twalk :tremove :tcreate}) (print (fst msg) (last msg))})) NIL)

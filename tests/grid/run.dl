@@ -1,0 +1,21 @@
+; run.dl - the grid's tests (new-scope, freeze and thaw, and lib/idml.dl, ninep.dl, grid.dl and page.dl): danlang tests/grid/run.dl [NAME...]
+; Each file's checks in turn, as tests/regress/run.dl has them; with names, those files alone (so they can be run at
+; the same time, a process each)
+(def {grid-dir} (do
+  =(here (fst args))
+  =(cut (max (last-index-of here "/") (last-index-of here "\\")))
+  (substring here 0 (+ cut 1))))
+
+(load (+ grid-dir "../regress/harness.dl"))
+(def {server} NIL)      ; (a file's server's task, to stop it if the file stops)
+
+(each {f (or (tail args) {"scopes" "rest" "events" "idml" "ninep" "wire" "grid" "page" "talk" "demo" "hostile"})}
+  (def {test-file} f)
+  (try (load (+ grid-dir f ".dl"))
+    (do
+      (def {test-fails} (+ test-fails 1))
+      (print (format "FAIL {}: stopped: {}" f &err))
+      ?((num? server) (kill server)))))
+
+(print (format "{} checks, {} failed" test-count test-fails))
+(exit ?((zero? test-fails) 0 1))

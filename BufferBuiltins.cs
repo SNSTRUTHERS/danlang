@@ -77,6 +77,7 @@ public partial class Builtins
             var f = ByteArg(a[1], "buffer", out fill);
             if (f.IsErr) return f;
         }
+        Limits.Bytes((double)n);
         var buf = new byte[(int)n];
         if (fill != 0) Array.Fill(buf, fill);
         return LVal.Buffer(buf);
@@ -207,7 +208,12 @@ public partial class Builtins
             var c = CountArg(a[3], "read-buffer", bytes.Length, at, out count);
             if (c.IsErr) return c;
         }
-        return s.StreamValue!.ReadInto(bytes, at, count);
+        try {
+            return s.StreamValue!.ReadInto(bytes, at, count);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException) {
+            return SysErr(ex);
+        }
     }
 
     private static void AddBufferBuiltins(LEnv e) {

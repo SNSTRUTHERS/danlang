@@ -1,0 +1,34 @@
+; talk.dl - a conversation with a page's reader, over as many pages as it takes, written as one function
+;
+;   (grid-talk code key [names])        what answers it, for grid-site's :answers: {"/order.idml" (grid-talk ...)}
+; code is a list of expressions, run once in a closed scope: it has what a page's code has of the language, names (as
+; new-scope has them: [[name value] ...], the program's functions it may call), and
+;   (ask items)         a page sent, a list of texts and elements, and the function stopped there: the value, once its reader
+;                       has submitted a form in it, is the hash of the form's inputs
+; It must define talk, a function of nothing, begun for each reader who comes, its value the last page.
+;
+; The server keeps nothing for them.  What talk has still to do goes out in the page itself (a hidden input of its forms),
+; and comes back with the reader's answer, to go on from there: a minute later or a year, after the server's been started
+; again, and as often as they like, so their Back button and a second window just work.  It's sealed with key (new-key's:
+; one kept, for as long as they should be good), so it goes on as it was sent, or not at all; it can be read, though, so
+; what they shouldn't see isn't for its variables.  What's changed in code since, a page out there sees only in the functions
+; it hasn't yet called
+(use "page")
+
+(fun {grid-talk code key} {do
+  =(names ?((defined? &1) &1 NIL))
+  =(scope (new-scope (join page.names names [[(fst {talk.page}) (fn {items k} {talk.page items (seal (freeze k) key)})]]) page.limits))
+  (scope {(fun {ask items} {pause (fn {k} {talk.page items k})}) (fun {talk.begin} {prompt (talk)})})
+  (scope code)
+  (fn {text} {do
+    =(said (if (eq text "") NIL (thaw text)))
+    =(rest (if (hash? said) (hash-get said :talk-rest) NIL))
+    (if rest (hash-remove said :talk-rest))
+    (talk.text (if rest ((thaw (unseal rest key) scope) said) (scope {(talk.begin)})))})})
+
+(fun {talk.page items rest} {
+  talk.text (talk.with items [:input [{:type "hidden"} {:name "talk-rest"} [:value rest]]])})
+(fun {talk.with items x} {
+  if (qexpr? items) (map (fn {i} {if (string? i) i (join (if (eq (fst i) :form) [(fst i) (snd i) x] [(fst i) (snd i)]) (talk.with (drop 2 i) x))}) items)
+    (error "'ask' expects a page: a list of texts and elements" :inval)})
+(fun {talk.text page} {if (string? page) page (idml-write (map page.item page))})

@@ -63,6 +63,8 @@
 (check-error (read-line 5))
 (check-error (print-to 5 "x"))
 (check-error (close stdout))
+; a stream is equal to itself, and to no other
+(check (list (eq stdout stdout) (eq stdout stderr) (index-of (list stdin stdout) stdout)) {T NIL 1})
 
 ; the console's streams
 (check (output-of (print-to stdout "x" 1)) "x 1\n")

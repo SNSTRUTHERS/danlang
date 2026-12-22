@@ -1,0 +1,14 @@
+; serve.dl - the grid tests' server: danlang serve.dl PORT FOLDER, till it's killed (or a minute's gone)
+(use "talk")
+(def {site} (grid-site (thd args) #([[:write {"/notes"}] [:answers #([
+  ["/greeting" (fn {text} {do =(who (thaw text)) (+ "Hello, " (if (string? who) who (hash-get who :name)))})]
+  ["/echo" (fn {text} {text})]
+  ["/arc.idml" (grid-talk {(fun {talk} {do
+      =(said (hash-get (ask {{:form NIL {:input {{:type "text"} {:name "said"}} "Say something"}
+        {:input {{:type "button"} {:action "submit"}} "Say it"}}}) :said))
+      (ask {{:form NIL {:input {{:type "button"} {:action "submit"}} "click here"}}})
+      [[:p NIL "you said: " said]]})} "the tests' key, and no secret")]
+  ["/sort" (fn {text} {do                       ; (a function sent, called in a scope of its own)
+    =(asked (thaw text (new-scope {< > + - * len snd fst} #({{:ms 200} {:mb 20}}))))
+    (freeze (sort (snd asked) (fst asked)))})]])]])))
+(p9-serve (val (snd args)) site NIL (fn {} {> (clock) 60}))

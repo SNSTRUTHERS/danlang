@@ -116,6 +116,25 @@ used, `fst`, `map`, `foldl`, `sum`, `==`, `not`, `1+` ..., are built in: `Librar
 `lib/screen.dl`: the terminal's screen (`cls`, `at`, `color`, `bold`, `cursor-off` ...).  `lib/harn.dl` and `lib/cngh.dl` are
 example programs.
 
+Others, each loaded by its name (`(use "events")`); `reference.md`, section 5, has them whole:
+
+    events      what happens, and what's to be done then: keys, timers, connections, Ctrl-C, a program's own events;
+                a handler can wait in the middle, and other things go on meanwhile
+    idml        IDML, the grid's markup language, read into lists and written again
+    ninep       9P2000, Plan 9's file protocol: a client, and a file server made of functions
+    grid        documents at SURFs (grid!host/path), by five verbs (select, create, update ...), over 9P
+    page        a document as a page: its elements, and its code, run in a closed scope
+    talk        a server's conversation with a page's reader, over several pages, written as one function
+
+The last five are the grid, a prototype of another web, after Dylan Beattie's talk "The Web That Never Was".  To try
+it, from danlang's folder, in two windows:
+
+    dotnet run -- grid/serve.dl                     its demonstration site, for this machine alone (Ctrl-C ends it)
+    dotnet run -- grid/surf.dl grid!localhost/      a text browser (q ends it)
+
+These libraries' tests are `tests/grid/run.dl` (some start a server, so `danlang` has to be on the path).  The Hydra-16's
+hylang doesn't have them yet.
+
 ## The regression suite
 
 `tests/regress/`: `run.dl` loads `harness.dl` (`check`, `check-error`: fexprs) and then each test file: `reader`,

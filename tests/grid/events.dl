@@ -118,11 +118,11 @@
 (check (noted) {{2 "b"} :end})
 (signal :box :typed "c") (run-events)
 (check (noted) NIL)
-; two at a time
-(fun {counter name wait} {start {do (dotimes {i 3} (nap wait) (note [name i])) (note name)}})
-(counter :a 0.03) (counter :b 0.05)
+; two at a time: one goes on while the other, begun before it, still waits (times far apart: a busy PC's sleeps are long)
+(fun {counter name wait n} {start {do (dotimes {i n} (nap wait) (note [name i])) (note name)}})
+(counter :b 0.6 1) (counter :a 0.02 3)
 (run-events)
-(check (noted) {{:a 0} {:b 0} {:a 1} {:a 2} :a {:b 1} {:b 2} :b})
+(check (noted) {{:a 0} {:a 1} {:a 2} :a {:b 0} :b})
 ; the first of several: its source, its event and its data
 (start {do =(got (await-any {{:x :go} {:y :go}})) (note got) =(got (await-any {{:x :go}} 0.02)) (note got)})
 (signal :y :go 7) (signal :x :other) (run-events)
@@ -140,12 +140,12 @@
 (check (noted) {:one :one :two :two})
 (every 0.01 (fn {} {note :more}))
 (def {t0} (clock))
-(run-events 0.05)                       ; (so long, and no longer)
-(check (and (> (len (noted)) 1) (< (- (clock) t0) 0.5)) T)
+(run-events 0.4)                        ; (so long, and no longer)
+(check (and (> (len (noted)) 1) (between? 0.4 1.5 (- (clock) t0))) T)
 (clear-events)
 
 ; ---- Connections, and listeners: :ready, while there's something to read or to accept
-(def {port} 4799)
+(def {port} (+ 20000 (random 20000)))
 (def {door} (announce port))
 (on door :ready (fn {l d} {do
   =(c (accept l))

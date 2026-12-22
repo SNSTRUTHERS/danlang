@@ -161,3 +161,20 @@
 (def {cut} (fn {} {try (do (dotimes {i 40} (do (write-to near (str-repeat "x" 1000)) (sleep 0.01))) NIL) [&err &code]}))
 (check (cut) {"i/o error" :io})
 (close near)
+
+; A quiet one: every way to read it waits its time (10 seconds), and no longer than what's running it may
+(def {door} (announce port))
+(def {near} (dial "localhost" port))
+(def {far} (accept door)) (close door)
+(def {quick} (new-scope {{line (fn {} {read-line near})} {all (fn {} {read-all near})} {byte (fn {} {read-byte near})}
+  {some (fn {} {read-bytes near 5})}} #({{:ms 100}})))
+(write-to far "half a li")
+(check-error (quick {(line)}) "Out of time: more than 100 ms")
+(check-error (quick {(all)}) "Out of time: more than 100 ms")
+(check-error (quick {(byte)}) "Out of time: more than 100 ms")
+(check-error (quick {(some)}) "Out of time: more than 100 ms")
+(write-to far "one\r\ntwo\n\nfour")
+(check (list (read-line near) (read-line near) (read-line near)) {"one" "two" ""})
+(close far)
+(check (list (read-all near) (read-line near) (read-all near)) {"four" NIL ""})
+(close near)

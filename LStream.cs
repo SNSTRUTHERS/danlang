@@ -123,7 +123,12 @@ public class LStream
 
         var bytes = new List<byte>();
         int b;
-        while ((b = _stm!.ReadByte()) >= 0 && b != '\n') bytes.Add((byte)b);
+        while (true) {
+            Await();
+            b = _stm!.ReadByte();
+            if (b < 0 || b == '\n') break;
+            bytes.Add((byte)b);
+        }
         if (b < 0 && bytes.Count == 0) return LVal.NIL();
         if (bytes.Count > 0 && bytes[^1] == '\r') bytes.RemoveAt(bytes.Count - 1);
         return LVal.Str(Encoding.Latin1.GetString(bytes.ToArray()));
@@ -134,7 +139,16 @@ public class LStream
         if (!IsInput) return LVal.Err("Cannot read from this stream");
         if (_in != null) return LVal.Str(_in.ReadToEnd());
         var ms = new MemoryStream();
-        _stm!.CopyTo(ms);
+        if (_connection == null) _stm!.CopyTo(ms);
+        else {
+            var part = new byte[8192];
+            while (true) {
+                Await();
+                var k = _stm!.Read(part, 0, part.Length);
+                if (k <= 0) break;
+                ms.Write(part, 0, k);
+            }
+        }
         return LVal.Str(Encoding.Latin1.GetString(ms.ToArray()));
     }
 

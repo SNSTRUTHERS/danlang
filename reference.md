@@ -189,7 +189,7 @@ built-in's arguments are evaluated first, and the first error is the call's valu
 `error-message`, `error-code`, `repr`, `print`, `write`, `print-to`, `write-to` and the type tests take errors as
 values.  **Special forms**
 take their arguments as they're written and are never partially applied: `def`, `set`, `set!`, `let`, `do`, `eval`,
-`if`, `and`, `or`, `while`, `each`, `dotimes`, `try`, `<=>`, `output-of`, `defined?`, `expr?`.
+`if`, `and`, `or`, `while`, `each`, `dotimes`, `try`, `<=>`, `output-of`, `defined?`, `expr?`, `prompt`.
 
 **Tail calls.**  A call in tail position takes its caller's place: a function body's last expression, and through
 `if`'s branches, `do`'s last, `let`'s last, `eval` and a method.  So a tail-recursive loop runs in constant space.
@@ -243,6 +243,30 @@ end takes what there is; a negative count is an error.
 | `(error message [code])` | An error: the message as `print` shows it; the code an atom |
 | `(error-message x)` | An error's message; NIL for anything else |
 | `(error-code x)` | An error's code (an atom); NIL if it has none, or for anything else |
+
+### Continuations
+
+A run can be stopped part-way, and gone on with later: at once, when an answer has come, or in another program.
+
+| Built-in | Value |
+| --- | --- |
+| `(prompt x...)` | The last value, as `do`'s (NIL for none; the first error stops it), unless a `pause` in it stops it.  Special |
+| `(pause f)` | The run is stopped here, and `f` is called with the rest of it, up to the `prompt`: `f`'s value is the `prompt`'s |
+
+**The rest of a run** is a function of one value.  `(k v)` goes on from the `pause`, whose value there is `v`, to the
+end of the `prompt`; its value is the run's, or the next `pause`'s `f`'s.
+
+* It can be kept, and called any number of times, each going on from the same place: `(prompt (+ 1 (pause (fn {k} {+ (k
+  10) (k 20)}))))` is 32.  Not called, the run is given up: `(prompt (+ 1 (pause (fn {k} {:stopped}))))` is `:stopped`.
+* `(k (error "lost"))` is that error at the `pause`, for a `try` round it to catch.
+* The run's variables are its own, as a function's are, so one going-on sees what another's `set!` has changed.  (One
+  that's been frozen, below, has them as they were then.)
+* A `pause` can be anywhere in the run: in calls of calls, a special form, or a function given to `map`, `filter`,
+  `foldl`, `foldr`, `any?`, `all?`, `find` or `count`.  In a function another built-in calls (`sort`'s `less`), or with
+  no `prompt` round it, it's the error `'pause': there's no prompt round it, or a built-in is calling the function it's
+  in`.
+
+What's in a `prompt` runs a few times slower than what isn't, and nests much deeper (section 6).
 
 ### Evaluation and lists
 
@@ -405,11 +429,12 @@ of it, or a part).
 ### The system
 
 A failure is the system's error: the text after the name it's about, and its code: `:perm` not allowed, `:inval`
-invalid argument, `:intr` interrupted, `:nomem` out of memory, `:noent` not found, `:exist` already exists,
-`:notdir` not a directory, `:isdir` is a directory, `:notempty` directory not empty, `:nospc` disk full, `:rofs`
-read-only, `:io` i/o error, `:noexec` not a program, `:eof` end of file, `:srch` no such task, `:child` no such child
-(and `:nosys`, `:busy`, `:range`, `:nametoolong`, `:badf`).  An argument one can't take is the error saying so, its code
-`:inval`.  A path is a string (or an atom's or symbol's name).
+invalid argument, `:intr` interrupted, `:nomem` out of memory, `:noent` not found, `:exist` already exists, `:notdir`
+not a directory, `:isdir` is a directory, `:notempty` directory not empty, `:nospc` disk full, `:rofs` read-only, `:io`
+i/o error, `:noexec` not a program, `:eof` end of file, `:srch` no such task, `:child` no such child (and `:nosys`,
+`:busy`, `:range`, `:nametoolong`, `:badf`; the network's `:refused` connection refused, `:timedout` timed out,
+`:nohost` no such host).  An argument one can't take is the error saying so, its code `:inval`.  A path is a string (or
+an atom's or symbol's name).
 
 | Built-in | Value |
 | --- | --- |
@@ -437,6 +462,61 @@ read-only, `:io` i/o error, `:noexec` not a program, `:eof` end of file, `:srch`
 | `(bytes s)`, `(from-bytes l)` | A string's (or a buffer's) bytes, a list; a string of a list of bytes (or a buffer's) |
 | `(read-bytes s n)`, `(write-bytes s l)`, `(write-bytes s b [i [n]])` | Up to `n` bytes from a stream (NIL at its end); NIL: bytes written (a list's, a buffer's from `i` (0) on, `n` of them (to its end)) |
 | `(platform)`, `(hydra?)` | `:windows`, `:linux`, `:macos`, `:hydra`; whether it's the Hydra |
+
+### Values as text
+
+| Built-in | Value |
+| --- | --- |
+| `(freeze x)` | `x` as a text `thaw` reads: NIL, T, a number (in decimal, whatever the base), an atom, a character, a string; a list or a hash of them; a function, with the variables it uses; the rest of a run.  A built-in, a buffer, a stream, or a list with code in it (a symbol or an S-expression) is an error |
+| `(thaw text [scope])` | The value.  Nothing in the text is run; code in it is an error.  A function or the rest of a run needs `scope`, a closed one (below), and runs there: in its limits, with what it has by those names |
+| `(new-key)` | A key for `seal`, made at random: a string of 64 characters |
+| `(seal text key)` | The text with its seal before it (64 characters), which only `key` makes; a key shorter than 16 is an error |
+| `(unseal sealed key)` | The text; or, if anything in it was changed or it's another key's, the error `'unseal': it isn't as it was sealed` (`:perm`) |
+
+`(freeze [1 "two" #({{:a 1}})])` is `"{1 \"two\" (hash {:a 1})}"`, and `(freeze (let {{n 5}} (fn {x} {+ x n})))` is
+`"(fn {x} {+ x n} {n 5})"`.
+
+Whoever can change a frozen run can make it do anything its scope can.  Sealed, it goes on as it was, or not at all;
+but a seal hides nothing (the text can be read), and doesn't stop the same text being sent twice.
+
+### Closed scopes
+
+| Built-in | Value |
+| --- | --- |
+| `(new-scope names [options])` | A closed scope, a function: global names of its own, for code that isn't the program's.  `(scope {x...})` runs the expressions there in turn, the last's value its own; `(scope f x...)` calls a function there |
+
+`names` is what the code there has, and all it has: each a name, with the value it has here, or `{name value}`, the
+value evaluated here.  Any other is unbound.  `options` is a hash:
+
+| Option | Is |
+| --- | --- |
+| `:library` | Not NIL: the library (section 5) is loaded there too, a copy of its own; it needs the built-ins it uses among the names |
+| `:ms` | The milliseconds a run there may take: past them, the error `Out of time: more than N ms` (`:time`) |
+| `:mb` | The megabytes it may add to what's in use: past them, the error `Out of memory: more than N MB` (`:nomem`) |
+
+* What it defines stays in it, for the next run there; the program's own names aren't changed.
+* What goes in or comes out is data or functions.  A list with a symbol or an S-expression in it is an error (`Code
+  can't pass into a scope or out of it: x`), and a hash is a copy.
+* A function runs where it was made: one of the program's among the names is how code there reaches anything else, and
+  one made there runs there, in its limits, whoever calls it.
+* `try` can catch a limit's error there, but the next call of a function, or step of a loop, is that error again, till
+  the run has ended.
+* `(exit n)` there is an error (`:perm`).
+
+`((new-scope {+ *}) {(* 6 (+ 3 4))})` is 42.
+
+### The network
+
+A connection is a stream, read and written as a file is (`read-line`, `read-bytes`, `write-to`, `close` ...), but for
+`seek` and `tell`.  A read that finds nothing for 10 seconds is the error `timed out` (`:timedout`); at the other end's
+`close`, it's what a file's end is.
+
+| Built-in | Value |
+| --- | --- |
+| `(dial host port [secs])` | A connection to a host, by its name or its number (a string), made within `secs` (10); or an error: `:refused`, `:timedout`, `:nohost` |
+| `(announce port)` | A listener for connections to `port`, from this machine alone; a port that's taken is `:busy` |
+| `(accept listener [secs])` | The next connection to it; NIL if none comes within `secs` (without it, as long as it takes) |
+| `(ready streams [secs])` | Those in a list of connections and listeners that have something to read (or have ended), or to accept, waited for up to `secs` (0); NIL if none has |
 
 ## 5. The library
 
@@ -476,6 +556,219 @@ read-only, `:io` i/o error, `:noexec` not a program, `:eof` end of file, `:srch`
 
 `lib/dice.dl`: dice for games.  `lib/screen.dl`: the terminal's screen (`cls`, `at`, `color` ...).
 
+The libraries below are loaded by `use`: `(use "events")`.  Each loads those it's made with.  The grid's (`idml`,
+`ninep`, `grid`, `page`, `talk`) are a prototype, and may change.
+
+### Events: `lib/events.dl`
+
+An event has a source (any value), a name (an atom) and its data.  Those that happen are kept in order, and
+`run-events` gives each to the functions asked for it.
+
+| Name | Is |
+| --- | --- |
+| `(on source event f)` | NIL: `(f source data)` is called each time `source`'s `event` comes; a source of T is any source |
+| `(off source event [f])` | NIL: `f` isn't called any more, or, without it, nothing is |
+| `(signal source event [data [default]])` | NIL: it has happened.  `default`, a function like `f`, is called after the handlers, if there are none or one's value is T |
+| `(after secs f)`, `(every secs f)` | A timer: `(f)` is called once, that long from now, or again and again |
+| `(cancel timer)` | NIL: it isn't any more |
+| `(run-events [secs])` | NIL, once `secs` have gone or nothing more can come: nothing signalled, and no timer, connection, key or note asked for; or a handler's error |
+| `(stop-events)`, `(clear-events)` | NIL: `run-events` ends after this event, what's left kept for the next; or every handler, timer and event is forgotten |
+
+Some sources signal themselves, while there's a handler for them:
+
+| Source | Event | Data |
+| --- | --- | --- |
+| A connection or a listener | `:ready`: there's something to read, or to accept.  Its handler off before it's closed | NIL |
+| `:keys` | `:press`, a key's | The key, as `key` has it |
+| `:notes` | `:interrupt`, Ctrl-C's | NIL |
+
+A handler's error is signalled as its source's `:error`, its data a hash of `:event`, `:message` and `:code`; with no
+handler for that, it's `run-events`' own value.
+
+**Waiting.**  A handler can wait in the middle, on its next line, while other events go on: each is run in a `prompt`,
+and these `pause` it.  So can code begun by `(start {x...})`, which is NIL as soon as it first waits (or ends).
+
+| Name | Is |
+| --- | --- |
+| `(await source event)` | The event's data, once it comes |
+| `(await-any {{source event}...} [secs])` | The first of several to come, `{source event data}`; NIL if none does within `secs` |
+| `(nap secs)` | NIL, that long from now |
+
+```
+(use "events")
+(start {do
+  (print "Your name?")
+  (print "Hello," (await :form :name))})
+(after 1 (fn {} {signal :form :name "Dan"}))
+(run-events)
+```
+
+**Tables.**  `(new-events)` is a table of events apart from the program's, for something with its own.  `events-on`,
+`events-off`, `events-signal`, `events-after`, `events-every`, `events-cancel`, `events-await`, `events-await-any`,
+`events-nap`, `events-start`, `events-run`, `events-stop` and `events-clear` are the functions above with a table
+first, and every other argument given (NIL for one that's left out above).  Its `:failed`, `(f source data)`, is called
+with the errors no handler takes.
+
+### IDML: `lib/idml.dl`
+
+IDML, the interlinked document markup language, is text with elements in it:
+
+```
+~idml{
+  ~metadata{ ~title{A page} }
+  ~document{
+    ~h1{Hello}
+    Some ~b{bold} text, and ~link(surf: next.idml){a link}.
+
+    A blank line ends a paragraph.
+  }
+}
+```
+
+* An element is `~name(attribute: value, ...){content}`, with either part or both.  `attribute=value` is the same, and a
+  value with a comma or a bracket in it goes in quotes.
+* `~~`, `~{` and `~}` are the characters.  A `~` that starts no element is text, and so are braces that balance.
+* `~code{...}` is danlang code, left as it is to its own closing brace.
+* Text on its own in a document (or in `idml`, `metadata`, `list`, `quote` or `form`) is made paragraphs, `p`.  So plain
+  text is a document already.
+
+A document is read as a list of texts and elements, an element as `{:name {{:attribute "value"}...} content...}`:
+
+| Name | Is |
+| --- | --- |
+| `(idml-read text)` | The document; or an error that says what line it's on.  `(idml-read "~h1{Hi}")` is `{{:h1 {} "Hi"}}` |
+| `(idml-write items)` | A document's text, which reads back as the same document, whatever its texts hold |
+| `(idml-attr element :name)` | An attribute's value, a string; NIL if it isn't there |
+| `(idml-text element)` | Its text, with that of the elements in it |
+| `(idml-find items :name)` | The elements of a name, however deep, in the document's order |
+
+### 9P: `lib/ninep.dl`
+
+9P2000, Plan 9's file protocol (Inferno's Styx is the same): a client, and a file server made of functions.  A path is
+`"/"` or `"/docs/a.txt"`.  An error is the other end's, with danlang's code where it has one (`:noent`, `:perm` ...).
+
+| Name | Is |
+| --- | --- |
+| `(p9-connect host port [wait])` | A session with a file server.  `wait`, a function, is called with the connection before each answer is read: it can `pause` till there's one |
+| `(p9-close session)` | NIL |
+| `(p9-stat session path)` | A hash: `:name`, `:dir`, `:length`, `:mtime`, `:mode` |
+| `(p9-list session path)` | A directory's entries, a hash like that for each |
+| `(p9-get session path)`, `(p9-put session path text)` | A file's text; or NIL, its text all replaced |
+| `(p9-make session path text)`, `(p9-remove session path)` | NIL: a file made, with that text; or removed |
+| `(p9-ask session path text)` | The text written to a file, and what's then read from it |
+| `(p9-serve port fs log stop?)` | NIL: `fs` served to all who connect (from this machine: `announce`), till Ctrl-C or `(stop?)` isn't NIL.  `(log message reply)` is called for each.  Either may be NIL, but both are given |
+| `(p9-session fs)`, `(p9-answer session message)` | A client's state at a server; and the reply to its message, for a server with a connection of its own |
+| `(p9-pack message)`, `(p9-unpack bytes)` | A message, `{:type tag field...}`, as its bytes (a string), and back |
+
+`fs` is a hash of functions, an error of theirs the client's:
+
+| Key | Is given, and gives |
+| --- | --- |
+| `:stat` | A path: a hash of `:dir`, `:length`, `:mtime`, `:write` (it may be changed) and `:submit` (it answers what's written to it); NIL if it isn't there |
+| `:list`, `:read` | A path: a directory's names; a file's text |
+| `:write`, `:make`, `:remove` | A path and a text; a path and whether it's a directory; a path |
+| `:submit` | A path and what was written: the answer |
+
+What a client writes is given to `:write` or `:submit` whole, once it's all there, and 4 MB at the most.
+
+### The grid: `lib/grid.dl`
+
+The grid is documents at SURFs, by five verbs.  The verbs are 9P's own doings, so any 9P file server is a host.
+
+A **SURF** (standard unique resource finder) is `protocol!host:port/path#part`: `grid!cern.ch/hello.idml`.  Left out,
+the protocol is `grid`, the port 4743 and the path `/`; in a document, what's left out is the document's own
+(`next.idml`, `/notes`, `../`, `#part`).
+
+| Name | Is |
+| --- | --- |
+| `(surf-parse text [base])` | A SURF as a hash: `:protocol`, `:host`, `:port`, `:path`, `:part` (NIL if none).  `base` is the one it's found in |
+| `(surf-text surf)` | Its text, whole: `(surf-text (surf-parse "../b" (surf-parse "grid!h/a/c")))` is `"grid!h/b"` |
+| `(grid :select surf)` | A document: a hash of `:surf` (where it was), `:type` (`"text/idml"`, by its name) and `:text`.  A directory's is its `index.idml`, or a list of what's in it |
+| `(grid :create surf text)`, `(grid :update surf text)` | NIL: a document made; or one that's there, written again whole |
+| `(grid :delete surf)` | NIL: a document removed |
+| `(grid :submit surf text)` | The answer to a text, a hash as `:select`'s |
+| `(grid-site root [options])` | A file server (`p9-serve`'s `fs`) of a folder's documents.  `options` is a hash: `:write`, the directories whose files a visitor may make, change and remove (`{"/notes"}`), and `:answers`, a hash of what answers a `:submit` (`{"/greeting" f}`, `(f text)` the answer) |
+
+A SURF is given as a text or a hash.  An error has the SURF before it: `grid!localhost/x: No such file or directory`,
+its code `:noent`.
+
+### Pages: `lib/page.dl`
+
+A page is a document its reader can act on, with code of its own.
+
+| Name | Is |
+| --- | --- |
+| `(page-open document)` | A page of what `(grid :select surf)` gave, its code begun |
+| `(page-act page id event [data])` | NIL: its reader did something: `:press`ed a button, `:follow`ed a link, or `:change`d an input to `data` |
+| `(page-run page secs)` | NIL: what's to happen in it, for `secs` at most (NIL: till nothing more can) |
+| `(page-text page width)` | `{text controls}`: its lines for a terminal, and what a reader can act on, `{kind id}` each (`:link`, `:text`, `:check` or `:button`), numbered from 1 as in the text |
+| `(page-value page id)`, `(page-set page id value)` | An element's value; or NIL, a new one |
+
+A page is a hash: `:surf`, `:title`, `:text` (as it was sent), `:items` (the document as it is now), `:alerts` (what it
+has said to its reader), `:changed` (T if it isn't as `page-text` last had it), `:asking` (how many requests are out)
+and `:go`, the document to go to next, if there's one: the program opens it.
+
+An element's id is an atom, `:greeting` for `~span(id: greeting){}`; an input's is its name, if it has no id.
+
+* `~link(surf: s){...}` goes to `s`.
+* `~input(type: t, name: n, value: v){label}`: `t` is `text` (if it isn't given), `hidden`, `check` or `button`.  A
+  button with `action: submit` submits the form it's in.
+* `~form(surf: s, method: m){...}` is submitted to `s` (the page's own SURF, if it isn't given) by the verb `m`
+  (`submit`): a hash of its inputs, frozen.  The answer is the page to go to.
+
+**A page's code** is the `~code{...}` in its `~metadata`.  It's run as the page opens, in a closed scope: the
+built-ins that work on values, the clock, the library, and these; but no files, shell or console, and no network of its
+own.
+
+| Name | Is |
+| --- | --- |
+| `(on id event f)`, `(off id event)` | NIL: `(f id data)` is called when the element's event comes, in place of what would be done (as well, if its value is T).  The events: `:press`, `:submit` (data: a hash of the form's inputs), `:change` (the new value), `:follow` (the SURF); and `:load`, of `:page` |
+| `(value id)`, `(set-value id v)` | An input's value, a form's (a hash) or another element's text; or NIL, a new one: a text, a number, or a list of texts and elements |
+| `(attr id :name)`, `(set-attr id :name v)` | An attribute, or NIL, a new value for it (not for its id or name) |
+| `(grid verb surf [x])` | As the grid's, but a document or an answer is its text; `x` is frozen, if it isn't a string.  Only the page's own host and port |
+| `(surf)`, `(go surf)` | The page's own SURF, a string; or NIL, another page gone to |
+| `(alert x)` | NIL: said to the reader |
+| `await`, `await-any`, `nap`, `start`, `after`, `every`, `cancel` | As the events', a source an element's id |
+| `idml-read`, `idml-write`, `idml-find`, `idml-text`, `idml-attr` | As above |
+
+`grid`, `await` and `nap` wait where they're called, and nothing else in the page waits for them:
+
+```
+(on :main-form :submit (fn {element event} {
+  set-value :greeting (grid :submit "/greeting" (value element))}))
+```
+
+A page's code has 2 seconds for each run (its start, and each handler) and 64 MB in all; past either, it's stopped for
+good, and the reader told.  It can have 1,000 handlers and timers, and make 20 requests each time its reader does
+something.
+
+### Conversations: `lib/talk.dl`
+
+`(grid-talk code key [names])` is an answer for `grid-site`'s `:answers`: a conversation with a reader over several
+pages, written as one function.  `code` is a list of expressions, run in a closed scope like a page's.  It defines
+`talk`, a function of nothing begun for each reader, whose value is the last page; and in it `(ask items)` sends a
+page, a list of texts and elements with a form in it, and is the hash of the form's inputs once the reader has
+submitted it.  `names` are the scope's others, as `new-scope` has them.
+
+```
+(use "talk")
+(def {key} (new-key))
+(def {hello} (grid-talk {
+  (fun {talk} {do
+    =(said (ask {{:form {} {:input {{:name "who"}} "Your name?"}}}))
+    [[:p {} "Hello, " (said :who)]]})} key))
+(p9-serve grid.port (grid-site "site" #([[:answers #([["/hello.idml" hello]])]])) NIL NIL)
+```
+
+The server keeps nothing for a reader: the rest of `talk` goes out in the page, frozen and sealed with `key`, and comes
+back with the form.  So the reader can go back and answer otherwise, and the server can be stopped and started between
+two pages, if its key is kept.  It isn't hidden: a reader who looks can read what's in `talk`'s variables.
+
+### Programs
+
+`grid/surf.dl` is a text browser, `danlang grid/surf.dl grid!localhost/`; `grid/serve.dl` serves a demonstration site
+to it, `grid/site/`.
+
 ## 6. The two implementations
 
 | | C# danlang | hylang on the Hydra-16 |
@@ -492,3 +785,5 @@ read-only, `:io` i/o error, `:noexec` not a program, `:eof` end of file, `:srch`
 | Buffers | As memory allows (`Array.MaxLength` bytes) | As a blob allows (8,184 bytes) |
 | `key`, `key?` with input that isn't a console | Its next byte (NIL at its end); whether it's ended | As the console's |
 | `clock` | To the millisecond | To the tick (5 ms) |
+| Continuations, `freeze` and `thaw`, `seal`, closed scopes, the network, and the libraries from `events` to `talk` | Yes | Not yet |
+| Calls nested in a `prompt` | 300,000 steps waiting, one or more a call (`:range` past them) | |

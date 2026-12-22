@@ -21,7 +21,7 @@
 ;   :write path text, :make path directory?, :remove path
 ;   :submit path text       the answer
 ; (p9-session fs) is a client's state there, (p9-answer session message) the reply to its message, and (p9-serve port fs
-; [log]) answers all who connect, till it's stopped.  What a client writes is the file's once it closes it, whole: a
+; log stop?) answers all who connect, till it's stopped (log and stop? functions, or NIL).  What a client writes is the file's once it closes it, whole: a
 ; connection that's lost leaves the file as it was
 
 (def {p9.nofid p9.notag p9.msize p9.port} 4294967295 65535 8216 564)

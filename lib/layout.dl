@@ -1,0 +1,371 @@
+; layout.dl - a page laid out: its elements as rows of characters, by their looks, for a program to draw
+;
+;   (layout page width [numbers])     (numbers T: with page-text's) a hash: :rows, from the top, each a list of runs, {column text style id}, the id of what's
+;                               acted on there or NIL; :actions, what can be acted on, in the document's order,
+;                               {kind id row column}, the kind :link, :text, :check, :button or :press; and :places, a hash
+;                               of each id's row
+;   (page-text page width)      {text controls}: it as plain lines, and what can be acted on, {kind id} each, numbered from
+;                               1 in the text: a[1].  The page isn't :changed any more
+; A style is {attributes ink paper}: a list of looks.text's, and two colours' texts, for looks-colour with the page's :looks
+; (so that a palette can change without a new layout).  An attribute more, :line, is on what's drawn: an edge's + - | =.
+;
+; A page's :chosen (an id), :pressed (ids), :visited (whole SURFs' texts) and :plain (T: no colours) say which when: looks
+; are on, and :narrow is a width under 60.
+;
+; How: a block is its rows, columns from 0, made for a width by layout.block, with the lines of room round it; those in a
+; block are put one under another (layout.stack) or side by side (layout.beside), and its own edge and paper round them
+; (layout.dress).  Text is pieces, {text style mark}, made into rows by layout.wrap.  A mark is {kind id}, with :place for
+; an element that only has an id: a run of no text, taken out at the end.  What a layout shares is a hash, st
+(use "page")
+
+(def {layout.narrow} 60)
+(def {layout.least} 16)                 ; (the columns a block side by side has at least)
+(def {layout.few} 2)                    ; (and any block, or it goes without its edge, its pad and its room at the sides)
+(def {layout.hard} (to-str (code-char 1)))      ; (a space that no line ends at)
+
+; ---- Styles.  What's passed inwards, ctx: {attributes ink paper mark align}
+
+(fun {layout.within ctx is mark align} {do
+  =({had text} (fst ctx) (hash-get is :text))
+  =(attrs (if text (do
+    =(from (if (fst text) NIL had))
+    (filter (fn {a} {or (elem? a from) (elem? a (snd text))}) looks.text)) had))
+  [attrs (or (hash-get is :ink) (snd ctx)) (or (hash-get is :paper) (thd ctx)) (or mark (nth 3 ctx)) align]})
+(fun {layout.style ctx} {take 3 ctx})
+
+(fun {layout.id x} {do =(id (page.id x)) (if (and id (neq id "")) (to-atom id) NIL)})
+; The look of an element as it is now
+(fun {layout.look st x} {do
+  =({page name id} (st :page) (fst x) (layout.id x))
+  =(states (st :states))
+  (if id (do
+    (if (eq (page :chosen) id) =(states (cons :chosen states)))
+    (if (elem? id (page :pressed)) =(states (cons :pressed states)))))
+  (if (and (eq name :link) (page :visited)) (do
+    =(to (try (surf-text (surf-parse (or (idml-attr x :surf) "") (page :surf))) NIL))
+    (if (elem? to (page :visited)) =(states (cons :visited states)))))
+  (looks-of (page :looks) name states)})
+; What it can do for its reader: {kind id}, or its place, or NIL.  Those with a kind are counted, once each
+(fun {layout.mark st x} {do
+  =({id name} (layout.id x) (fst x))
+  =(kind (cond
+    {(nil? id) NIL}
+    {(eq name :link) :link}
+    {(eq name :input) (do =(k (page.kind x)) (cond {(eq k :hidden) NIL} {(elem? k {:check :button}) k} {T :text}))}
+    {(looks-when? ((st :page) :looks) name :pressed) :press}
+    {T NIL}))
+  (cond
+    {kind (do
+      =(numbers (st :numbers))
+      (if (nil? (hash-get numbers id)) (do
+        (hash-put st [:seen (cons [kind id] (st :seen))])
+        (hash-put numbers [id (len (st :seen))])))
+      [kind id])}
+    {id [:place id]}
+    {T NIL})})
+(fun {layout.number st mark ctx} {
+  if (and (st :numbered) mark (neq (fst mark) :place))
+    [[(format "[{}]" (hash-get (st :numbers) (snd mark))) (layout.style ctx) mark]] NIL})
+
+; ---- Text: pieces of it, an element's with those of what's in it.  :br is a line's end
+
+(fun {layout.inline st items ctx} {foldl join NIL (map (fn {x} {layout.pieces st x ctx}) items)})
+(fun {layout.pieces st x ctx} {
+  if (string? x) [[(page.clean x) (layout.style ctx) (nth 3 ctx)]] (do
+    =({name is} (fst x) (layout.look st x))
+    (cond
+      {(eq name :br) [:br]}
+      {(eq (hash-get is :kind) :none) NIL}
+      {T (do
+        =(mark (layout.mark st x))
+        =(place? (and mark (eq (fst mark) :place)))
+        =(inner (layout.within ctx is (if place? NIL mark) NIL))
+        (join
+          (if place? [["" (layout.style inner) mark]] NIL)
+          (if (eq name :input) (layout.input st x inner) (layout.inline st (drop 2 x) inner))
+          (layout.number st mark ctx)))}))})
+(fun {layout.input st x ctx} {do
+  =({kind label} (page.kind x) (layout.inline st (drop 2 x) ctx))
+  =(blank? (eq (str-trim (idml-text x)) ""))
+  =(piece (fn {s} {[[(str-replace s " " layout.hard) (layout.style ctx) (nth 3 ctx)]]}))
+  =(before (if blank? NIL (join label [[": " (layout.style ctx) (nth 3 ctx)]])))
+  (cond
+    {(eq kind :hidden) NIL}
+    {(eq kind :button) (join (piece "<") label (piece ">"))}
+    {(eq kind :check) (join before (piece (if (page.checked? x) "[x]" "[ ]")))}
+    {T (join before (piece (str-join ["[" (str-replace (page.clean (page.value x)) "\n" " ") "]"])))})})
+
+; A run onto a row that's being made ({runs, the last first, columns}): one with the last, if they're alike
+(fun {layout.onto row text style mark} {do
+  =({runs at} (fst row) (snd row))
+  =(last (if runs (fst runs) NIL))
+  (if (and last (neq text "") (neq (snd last) "") (eq (thd last) style) (eq (nth 3 last) mark))
+    [(cons [(fst last) (+ (snd last) text) style mark] (tail runs)) (+ at (len text))]
+    [(cons [at text style mark] runs) (+ at (len text))])})
+
+; Pieces as rows no wider than width, their words with one space between; a word that's wider is cut
+(fun {layout.wrap pieces width} {do
+  =({rows row word size gap} NIL {NIL 0} NIL 0 NIL)
+  =(end-row (fn {} {do (set! {rows} (cons (reverse (fst row)) rows)) (set! {row} {NIL 0})}))
+  =(end-word (fn {} {
+    if (> size 0) (do
+      (if (> (snd row) 0) (if (<= (+ (snd row) 1 size) width)
+        (set! {row} (layout.onto row " " (fst gap) (snd gap)))
+        (end-row)))
+      (each {p (reverse word)} (do
+        =(s (fst p))
+        (while (and (> (+ (snd row) (len s)) width) (neq s "")) (do
+          =(room (- width (snd row)))
+          (if (> room 0) (set! {row} (layout.onto row (substring s 0 room) (snd p) (thd p))))
+          (end-row)
+          =(s (substring s (max room 0)))))
+        (if (or (neq s "") (eq (fst p) "")) (set! {row} (layout.onto row s (snd p) (thd p))))))
+      (set! {word} NIL)
+      (set! {size} 0))}))
+  (each {p pieces} (if (eq p :br)
+    (do (end-word) (end-row))
+    (do
+      =(first T)
+      (each {w (str-split (str-replace (fst p) "\n" " ") " ")} (do
+        (if first (set! {first} NIL) (do (end-word) (set! {gap} (tail p))))
+        (if (or (neq w "") (eq (fst p) "")) (do
+          (set! {word} (cons [w (snd p) (thd p)] word))
+          (set! {size} (+ size (len w))))))))))
+  (end-word)
+  (if word (each {p (reverse word)} (if (or (fst row) (nil? rows)) (set! {row} (layout.onto row "" (snd p) (thd p))))))
+  (if (> (snd row) 0) (end-row))
+  (reverse rows)})
+; ... as they are, their own lines
+(fun {layout.kept pieces width} {do
+  =({rows row} NIL {NIL 0})
+  =(end-row (fn {} {do (set! {rows} (cons (reverse (fst row)) rows)) (set! {row} {NIL 0})}))
+  (each {p pieces} (if (eq p :br) (end-row) (do
+    =(first T)
+    (each {s (str-split (fst p) "\n")} (do
+      (if first (set! {first} NIL) (end-row))
+      (while (> (+ (snd row) (len s)) width) (do
+        =(room (- width (snd row)))
+        (if (> room 0) (set! {row} (layout.onto row (substring s 0 room) (snd p) (thd p))))
+        (end-row)
+        =(s (substring s (max room 0)))))
+      (if (or (neq s "") (eq (fst p) "")) (set! {row} (layout.onto row s (snd p) (thd p)))))))))
+  (end-row)
+  (reverse rows)})
+
+; ---- Rows
+
+(fun {layout.end row} {if row (do =(r (last row)) (+ (fst r) (len (snd r)))) 0})
+(fun {layout.widest rows} {foldl max 0 (map layout.end rows)})
+(fun {layout.shift rows by} {if (zero? by) rows (map (fn {row} {map (fn {r} {cons (+ (fst r) by) (tail r)}) row}) rows)})
+(fun {layout.align rows how width} {
+  if (elem? how {:right :centre})
+    (map (fn {row} {do =(room (max 0 (- width (layout.end row)))) (fst (layout.shift [row] (if (eq how :right) room (div room 2))))}) rows)
+    rows})
+; Blocks, {rows lines-of-room} each, one under another: between two, the larger of their rooms
+(fun {layout.stack blocks} {do
+  =({out room} NIL 0)
+  (each {b blocks} (if (fst b) (do
+    (if out (dotimes {i (max room (snd b))} (set! {out} (cons NIL out))))
+    (each {row (fst b)} (set! {out} (cons row out)))
+    (set! {room} (snd b)))))
+  (reverse out)})
+; Blocks' rows side by side, in columns of widths
+(fun {layout.beside all widths gap} {do
+  =({out at} NIL 0)
+  (dotimes {i (len all)} (do
+    =(rows (layout.shift (nth i all) at))
+    =({new k} NIL 0)
+    (while (or (< k (len out)) (< k (len rows))) (do
+      =(new (cons (join (if (< k (len out)) (nth k out) NIL) (if (< k (len rows)) (nth k rows) NIL)) new))
+      =(k (1+ k))))
+    (set! {out} (reverse new))
+    (set! {at} (+ at gap (nth i widths)))))
+  out})
+; A row's gaps, to its width, filled with a style's spaces
+(fun {layout.fill row width style} {do
+  =({out at} NIL 0)
+  (each {r row} (do
+    (if (> (fst r) at) (set! {out} (cons [at (str-repeat " " (- (fst r) at)) style NIL] out)))
+    (set! {out} (cons r out))
+    (set! {at} (+ (fst r) (len (snd r))))))
+  (if (< at width) (set! {out} (cons [at (str-repeat " " (- width at)) style NIL] out)))
+  (reverse out)})
+; A block's rows with its pad, its paper and its edge round them; inner is their width
+(fun {layout.dress is rows inner ctx} {do
+  =({pad edge paper style} (or (hash-get is :pad) {0 0}) (or (hash-get is :edge) {:none NIL}) (hash-get is :paper) [NIL (snd ctx) (thd ctx)])
+  =({kind ink width} (fst edge) (or (snd edge) (snd ctx)) (+ inner (* 2 (snd pad))))
+  =(blank (repeat (fst pad) NIL))
+  =(rows (join blank (layout.shift rows (snd pad)) blank))
+  (if paper =(rows (map (fn {row} {layout.fill row width style}) rows)))
+  =(line (fn {at s} {[at s [{:line} ink (thd ctx)] NIL]}))
+  (cond
+    {(eq kind :none) rows}
+    {(eq kind :bar) (map (fn {row} {cons (line 0 "|") (if paper (cons [1 " " style NIL] row) row)}) (layout.shift rows 2))}
+    {T (do
+      =(across [(line 0 (str-join ["+" (str-repeat (if (eq kind :double) "=" "-") width) "+"]))])
+      (join [across] (map (fn {row} {join [(line 0 "|")] row [(line (1+ width) "|")]}) (layout.shift rows 1)) [across]))})})
+(fun {layout.edge-columns is} {do =(kind (fst (or (hash-get is :edge) {:none}))) (cond {(eq kind :none) 0} {T 2})})
+
+; ---- Blocks
+
+; What's in a block, as {:run items} and {:block element}: text between blocks is a run, and a paragraph with a block in it
+; is the paragraphs before and after
+(fun {layout.entries st items inputs?} {do
+  =({out run} NIL NIL)
+  =(end-run (fn {} {do
+    (if (any? (fn {x} {not (and (string? x) (eq (str-trim x) ""))}) run) (set! {out} (cons [:run (reverse run)] out)))
+    (set! {run} NIL)}))
+  (each {x items} (do
+    =(kind (layout.kind st x inputs?))
+    (cond
+      {(eq kind :inline) (set! {run} (cons x run))}
+      {(eq kind :none) NIL}
+      {(and (eq (fst x) :p) (any? (fn {y} {eq (layout.kind st y NIL) :block}) (drop 2 x))) (do
+        (end-run)
+        (each {e (layout.entries st (drop 2 x) NIL)}
+          (set! {out} (cons (if (eq (fst e) :run) [:block (join [:p (snd x)] (snd e))] e) out))))}
+      {T (do (end-run) (set! {out} (cons [:block x] out)))})))
+  (end-run)
+  (reverse out)})
+(fun {layout.kind st x inputs?} {cond
+  {(string? x) :inline}
+  {(eq (fst x) :hr) :block}
+  {(eq (fst x) :br) :inline}
+  {(and inputs? (eq (fst x) :input)) :block}
+  {T (or (hash-get (layout.look st x) :kind) :inline)}})
+; ... of an element.  One the reader didn't know for a block has its text made paragraphs here
+(fun {layout.inside st x} {do
+  =(known (hash-get idml.blocks (fst x)))
+  (layout.entries st (if known (drop 2 x) (idml.paragraphs (reverse (drop 2 x)))) (or (not known) (hash-get idml.holders (fst x))))})
+
+; An entry in a width: {its rows, the lines of room it has}.  cells, for a table's row: the gap, and its columns' widths
+(fun {layout.entry st e ctx width} {
+  if (eq (fst e) :run)
+    [(layout.align (layout.wrap (layout.inline st (snd e) ctx) width) (if (st :measure) NIL (nth 4 ctx)) width) 0]
+    (layout.block st (snd e) ctx width NIL)})
+(fun {layout.block st x ctx width cells} {do
+  =({name is mark} (fst x) (layout.look st x) (layout.mark st x))
+  (if (< (- width (* 2 (+ (snd (or (hash-get is :pad) {0 0})) (snd (or (hash-get is :space) {0 0})))) (layout.edge-columns is)) layout.few) (do
+    =(is (hash-clone is))
+    (hash-put is [:space [(fst (or (hash-get is :space) {0 0})) 0]])
+    (each {k {:pad :edge :width}} (hash-remove is k))))
+  =({place? align measure} (and mark (eq (fst mark) :place)) (or (hash-get is :align) (if (eq name :p) (nth 4 ctx) NIL)) (st :measure))
+  =(inside (layout.within ctx is (if place? NIL mark) align))
+  =({space pad} (or (hash-get is :space) (if (eq name :hr) [1 0] [0 0])) (or (hash-get is :pad) {0 0}))
+  =({room want} (max 1 (- width (* 2 (snd space)))) (hash-get is :width))
+  =(outer (cond {(or measure (nil? want)) room} {(num? want) (min want room)} {T (max 1 (div (* room (fst want)) (snd want)))}))
+  =(inner (max 1 (- outer (* 2 (snd pad)) (layout.edge-columns is))))
+  =(rows (cond
+    {(eq name :hr) [[[0 (str-repeat "-" (if measure 1 inner)) (layout.style inside) NIL]]]}
+    {(eq name :input) (layout.wrap (layout.pieces st x ctx) inner)}
+    {(eq (hash-get is :lines) :kept) (layout.align (layout.kept (layout.inline st (drop 2 x) inside) inner) (if measure NIL align) inner)}
+    {T (layout.content st is (layout.inside st x) inside inner cells)}))
+  =(ruled (hash-get is :rule))
+  (if (and ruled rows) (do
+    =(row (filter (fn {r} {neq (snd r) ""}) (last rows)))
+    (if row =(rows (join rows [[[(fst (fst row)) (str-repeat ruled (- (layout.end row) (fst (fst row)))) (layout.style inside) NIL]]])))))
+  ; (what's no more than its looks is shown only if there's something in it; a number, after a block that can be pressed)
+  (if (and rows (eq name :input)) NIL (if (and rows mark) (do
+    (if (and (st :numbered) (not place?))
+      (do =(end (layout.end (last rows))) =(rows (join (init rows) [(join (last rows) [(cons end (fst (layout.number st mark ctx)))])]))))
+    (if place? =(rows (cons (cons [0 "" (layout.style inside) mark] (fst rows)) (tail rows)))))))
+  (if (or rows (hash-get is :paper) (hash-get is :edge))
+    =(rows (layout.shift (layout.dress is rows (if measure (layout.widest rows) inner) inside) (snd space))))
+  [rows (fst space)]})
+
+(fun {layout.content st is entries ctx width cells} {do
+  =({flow gap marks} (or (hash-get is :flow) :down) (if (hash-key? is :gap) (hash-get is :gap) 1) (hash-get is :marks))
+  =(n (len entries))
+  =(each-in (fn {w} {map (fn {e} {layout.entry st e ctx w}) entries}))
+  (cond
+    {(zero? n) NIL}
+    {cells (layout.beside (map (fn {i} {fst (layout.entry st (nth i entries) ctx (nth (1+ i) cells))}) (range n)) (tail cells) (fst cells))}
+    {(eq flow :table) (layout.table st entries ctx width gap)}
+    {(and (elem? flow {:across :grid}) (not (st :measure))) (do
+      =(columns (if (eq flow :grid) (or (hash-get is :columns) 2) n))
+      =(widths (layout.shares (hash-get is :share) columns (- width (* gap (1- columns)))))
+      (if (< (foldl min width widths) layout.least) (layout.stack (each-in width)) (do
+        =({out from} NIL 0)
+        (while (< from n) (do
+          =(blocks (map (fn {i} {layout.entry st (nth (+ from i) entries) ctx (nth i widths)}) (range (min columns (- n from)))))
+          =(out (cons [(layout.beside (map fst blocks) widths gap) (foldl max 0 (map snd blocks))] out))
+          =(from (+ from columns))))
+        (layout.stack (reverse out)))))}
+    {(and marks (neq marks :none)) (layout.marked st entries ctx width marks)}
+    {T (layout.stack (each-in width))})})
+; A width shared: a number for each column (1, if there are too few of them), what's left over the first ones'
+(fun {layout.shares share columns width} {do
+  =(share (map (fn {i} {if (< i (len share)) (nth i share) 1}) (range columns)))
+  =(all (foldl + 0 share))
+  =(widths (map (fn {s} {div (* (max width 0) s) all}) share))
+  =(over (- (max width 0) (foldl + 0 widths)))
+  (map (fn {i} {+ (nth i widths) (if (< i over) 1 0)}) (range columns))})
+(fun {layout.marked st entries ctx width marks} {do
+  =({numbers n} (eq marks :number) (len (filter (fn {e} {eq (fst e) :block}) entries)))
+  =({size at} (if numbers (+ 2 (len (to-str n))) (len marks)) 0)
+  (if (< (- width size) layout.few) (layout.stack (map (fn {e} {layout.entry st e ctx width}) entries)) (layout.stack (map (fn {e} {do
+    =(b (layout.entry st e ctx (max 1 (- width size))))
+    =(rows (layout.shift (fst b) size))
+    (if (and rows (eq (fst e) :block)) (do
+      (set! {at} (1+ at))
+      =(mark (if numbers (str-pad-left (format "{}. " at) size) marks))
+      =(rows (cons (cons [0 mark (layout.style ctx) NIL] (fst rows)) (tail rows)))))
+    [rows (snd b)]}) entries)))})
+
+; A table: each column as wide as what's in it, if there's room; if not, the widest are cut down till there is
+(fun {layout.table st entries ctx width gap} {do
+  =(row? (fn {e} {and (eq (fst e) :block) (not (eq (fst (snd e)) :hr))}))
+  =(widths NIL)
+  =(was (st :measure))
+  (hash-put st {:measure T})
+  (each {e entries} (if (row? e) (do
+    =({x wide i} (snd e) NIL 0)
+    =(inside (layout.within ctx (layout.look st x) NIL NIL))
+    (each {c (layout.inside st x)} (do
+      =(is (if (eq (fst c) :block) (layout.look st (snd c)) #()))
+      =(w (+ (layout.widest (fst (layout.entry st c inside 10000))) (if (hash-get is :pad) (snd (hash-get is :pad)) 0)))
+      (set! {wide} (cons (max 1 w (if (< i (len widths)) (nth i widths) 1)) wide))
+      (set! {i} (1+ i))))
+    (set! {widths} (join (reverse wide) (drop (min i (len widths)) widths))))))
+  (hash-put st [:measure was])
+  ; (measured for a table round this one: its width is all that's wanted, and rows made here too would double at each table)
+  (if was [[[0 (str-repeat " " (+ (foldl + 0 widths) (* gap (max 0 (1- (len widths)))))) {NIL "ink" "paper"} NIL]]] (do
+  =(room (max (len widths) (- width (* gap (max 0 (1- (len widths)))))))
+  =(most (foldl max 1 widths))
+  (while (and (> most 1) (> (foldl + 0 (map (fn {w} {min w most}) widths)) room)) =(most (1- most)))
+  =(widths (map (fn {w} {min w most}) widths))
+  (layout.stack (map (fn {e} {
+    if (row? e) (layout.block st (snd e) ctx width (cons gap widths)) (layout.entry st e ctx width)}) entries))))})
+
+; ---- The whole
+
+(fun {layout.make page width numbered} {do
+  =(st #([[:page page] [:numbers #()] [:seen NIL] [:numbered numbered] [:measure NIL]
+    [:states (join (if (< width layout.narrow) [:narrow] NIL) (if (page :plain) [:plain] NIL))]]))
+  =(blocks (map (fn {e} {layout.entry st e {NIL "ink" "paper" NIL NIL} (max 1 width)}) (layout.entries st (page :items) T)))
+  =({rows places first at} NIL #() #() 0)
+  (each {row (layout.stack blocks)} (do
+    =(out NIL)
+    (each {r row} (do
+      =(mark (nth 3 r))
+      (if (and mark (nil? (hash-get places (snd mark)))) (do
+        (hash-put places [(snd mark) at])
+        (hash-put first [(snd mark) (fst r)])))
+      (if (neq (snd r) "") (set! {out} (cons [(fst r) (str-replace (snd r) layout.hard " ") (thd r) (if mark (if (eq (fst mark) :place) NIL (snd mark)) NIL)] out)))))
+    (set! {rows} (cons (reverse out) rows))
+    (set! {at} (1+ at))))
+  =(seen (reverse (st :seen)))
+  #([[:rows (reverse rows)] [:places places] [:seen seen]
+    [:actions (map (fn {s} {[(fst s) (snd s) (hash-get places (snd s)) (hash-get first (snd s))]})
+      (filter (fn {s} {hash-get places (snd s)}) seen))]])})
+(fun {layout page width} {layout.make page width ?((defined? &1) &1 NIL)})
+
+; A row's text, what's hidden as spaces
+(fun {layout-line row} {do
+  =(s "")
+  (each {r row} (set! {s} (str-join [(str-pad-right s (fst r)) (if (elem? :hidden (fst (thd r))) (str-repeat " " (len (snd r))) (snd r))])))
+  s})
+(fun {page-text page width} {do
+  =(l (layout.make page width T))
+  (hash-put page {:changed NIL})
+  [(+ (str-join (map layout-line (l :rows)) "\n") "\n") (l :seen)]})

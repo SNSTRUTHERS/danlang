@@ -1,5 +1,5 @@
 ; page.dl - a page: its elements, its code (closed in, and waiting without callbacks), and what its reader does: lib/page.dl
-(use "page")
+(use "layout")
 
 (fun {made text} {page-open #([[:surf (surf-parse "grid!localhost/docs/x.idml")] [:type "text/idml"] [:text text]])})
 (fun {with code body} {made (str-join ["~idml{~metadata{~title{T}~code{" code "\n}}~document{" body "}}"])})

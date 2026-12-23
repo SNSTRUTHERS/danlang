@@ -68,6 +68,12 @@
       {:input {{:type "text"}} "What's your name?"}
       {:input {{:type "button"} {:action "submit"}} "Go!"}}}}})
 
+; ---- Tables, steps and looks stand on their own
+(check (idml-read "~table{\n ~row{ ~head{N} ~cell{1} }\n}") {{:table {} {:row {} {:head {} "N"} {:cell {} "1"}}}})
+(check (idml-read "~steps{ ~item{a} }~metadata{ ~look(name: x)~palette(a: red) ~looks(surf: y) }")
+  {{:steps {} {:item {} "a"}} {:metadata {} {:look {{:name "x"}}} {:palette {{:a "red"}}} {:looks {{:surf "y"}}}}})
+(check (idml-read "a~br()b") {{:p {} "a" {:br {}} "b"}})
+
 ; ---- What's wrong, and on what line
 (check-error (idml-read "a\nb ~p{c\nd") "line 2: ~p{ isn't closed")
 (check-error (idml-read "~code{(a \"}") "line 1: ~code{ isn't closed")

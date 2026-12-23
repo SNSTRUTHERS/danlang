@@ -322,6 +322,7 @@ public partial class Builtins
             return LVal.Char('\x1B');
         }
         var atom = k.Key switch {
+            ConsoleKey.Tab when (k.Modifiers & ConsoleModifiers.Shift) != 0 => "backtab",
             ConsoleKey.UpArrow => "up", ConsoleKey.DownArrow => "down", ConsoleKey.LeftArrow => "left",
             ConsoleKey.RightArrow => "right", ConsoleKey.Home => "home", ConsoleKey.End => "end", ConsoleKey.Insert => "ins",
             ConsoleKey.Delete => "del", ConsoleKey.PageUp => "pgup", ConsoleKey.PageDown => "pgdn",
@@ -336,6 +337,7 @@ public partial class Builtins
 
     // A terminal's key from the sequence it sends (its modifiers, ESC [ 1 ; m A or ESC [ n ; m ~, dropped): its name
     private static string? KeyOfSequence(string seq) {
+        if (seq == "\x1B[Z") return "backtab";
         var m = System.Text.RegularExpressions.Regex.Match(seq, @"^\x1B(?:\[(?:1;\d+)?([A-DFH])|\[(\d+)(?:;\d+)?~|O([A-DFHP-S]))$");
         if (!m.Success) return null;
         var letter = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[3].Value;
@@ -581,6 +583,13 @@ public partial class Builtins
                 return LVal.Bool(Console.KeyAvailable);
             }
             return LVal.Bool(Console.In.Peek() >= 0);
+        });
+
+        // The console's size in characters, {columns lines}; NIL: the output isn't one
+        AddBuiltin(e, "screen-size", (e, a) => {
+            if (Console.IsOutputRedirected) return LVal.NIL();
+            try { return LVal.Qexpr([LVal.Number(Console.WindowWidth), LVal.Number(Console.WindowHeight)]); }
+            catch (Exception) { return LVal.NIL(); }
         });
 
         // ---- where it's running

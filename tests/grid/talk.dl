@@ -1,5 +1,6 @@
 ; talk.dl - a conversation over several pages, one function on the server: lib/talk.dl
 (use "talk")
+(use "layout")
 
 (def {key} (new-key))
 (def {button} (fn {label} {{:input {{:type "button"} {:action "submit"}} label}}))
@@ -73,8 +74,8 @@
 (write-file (+ dir "/index.idml") "~h1{Start}~link(surf: arc.idml){Talk} ~link(surf: hi.txt){Text}")
 (write-file (+ dir "/hi.txt") "Just text")
 (write-file (+ dir "/do") "1\n1 hello there\n2\n1\nb\nb\n1 again\n2\n1\ng /hi.txt\nb\nx\n7\nq\n")
-(def {args} ["surf.dl" (format "grid!localhost:{}/" port) "-" (+ dir "/do")])
-(def {seen} (output-of (load (+ grid-dir "../../grid/surf.dl"))))
+(def {args} ["textsurf.dl" (format "grid!localhost:{}/" port) "-" (+ dir "/do")])
+(def {seen} (output-of (load (+ grid-dir "../../grid/textsurf.dl"))))
 (def {after} (fn {what} {do =(i (index-of seen what)) (def {seen} (if (neg? i) "" (substring seen (+ i (len what))))) (>= i 0)}))
 (each {what {"Start\n=====" "Say something: [][1]" "Say something: [hello there][1]" "<click here>[1]" "you said: hello there" "<click here>[1]"
     "Say something: [hello there][1]" "Say something: [again][1]" "<click here>[1]" "you said: again" "Just text" "you said: again" "?" "There's no 7 on the page"}}

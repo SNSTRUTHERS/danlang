@@ -1,0 +1,117 @@
+; pageevents.dl - every event a page's code can ask for (docs/design/idml.md, Events, in the Hydra-16's repository): lib/page.dl
+(use "layout")
+
+(def {log} "(def {said} NIL) (fun {say x} {do (def {said} (join said [x])) (set-value :out (repr said))}) ")
+(fun {with looks code body} {do
+  =(p (page-open #([[:surf (surf-parse "grid!h/a/x.idml")] [:type "text/idml"]
+    [:text (str-join ["~idml{~metadata{" looks "~code{" log code "\n}}~document{~p{~span(id: out){-}}" body "}}"])]])))
+  (page-run p 5)
+  p})
+(fun {said p} {do (page-run p 5) (page-value p :out)})
+(def {inputs} "~form(id: f, surf: /to){~input(name: who){Name}~input(type: button, id: b){B}~input(type: button, action: submit, id: go){Go}} ~link(id: l, surf: b.idml){L} ~img(id: pic, surf: a.bmp){A cat}")
+
+; ---- An element's
+(def {p} (with "" "(each {e {:edit :change}} (on :who e (fn {id d} {say [e d]}))) (each {e {:choose :leave :press}} (on :b e (fn {id d} {say e})))" inputs))
+(page-act p :who :edit "D") (check (said p) "{{:edit \"D\"}}")
+(check (page-value p :who) "D")
+(page-act p :who :edit "Da") (page-act p :who :edit "Dan") (page-act p :who :change "Dan")
+(check (said p) "{{:edit \"D\"} {:edit \"Dan\"} {:change \"Dan\"}}")              ; (the latest alone)
+(def {p} (with "" "(each {e {:choose :leave :over :out}} (on :b e (fn {id d} {say e})) (on :l e (fn {id d} {say [id e]})))" inputs))
+(page-choose p :b) (page-choose p :b) (page-choose p :l) (page-choose p NIL)
+(check (said p) "{:choose :leave {:l :choose} {:l :leave}}")
+(def {p} (with "" "(each {e {:over :out}} (on :b e (fn {id d} {say e})) (on :l e (fn {id d} {say [id e]})))" inputs))
+(page-over p :b) (page-over p :l) (page-over p NIL)
+(check (said p) "{:over :out {:l :over} {:l :out}}")
+(def {p} (with "" "(each {e {:loaded :failed}} (on :pic e (fn {id d} {say [e d]})))" inputs))
+(page-act p :pic :loaded) (page-act p :pic :failed "no such")
+(check (said p) "{{:loaded NIL} {:failed \"no such\"}}")
+; what a look makes pressable has :press, and its look's pressed without a handler (or with T)
+(def {spoiler} "~look(name: r, text: hidden)~look(name: r, when: pressed, text: plain)")
+(def {p} (with spoiler "(on :two :press (fn {id d} {do (say id) NIL})) (on :three :press (fn {id d} {do (say id) T}))" "~r(id: one){1}~r(id: two){2}~r(id: three){3}~r{4}"))
+(each {id {:one :two :three}} (page-act p id :press))
+(check (said p) "{:two :three}")
+(check (sort (map to-str (p :pressed))) {":one" ":three"})
+(check (map fst (snd (page-text p 60))) {:press :press :press :press})
+
+; ... and an element may have the id of a look's name
+(def {p} (with "~look(name: r, when: pressed, text: plain)" "" "~r(id: r){1}"))
+(page-act p :r :press) (page-run p 1)
+(check (p :pressed) {:r})
+
+; ---- The page's
+(def {p} (with "" "(each {e {:load :unload :resize :scroll :return}} (on :page e (fn {id d} {say [e d]})))" ""))
+(check (said p) "{{:load NIL}}")
+(page-size p 80 24) (check (said p) "{{:load NIL}}")          ; (the first is what it's shown in, no change)
+(page-size p 80 24) (page-size p 70 24) (page-size p 60 20) (page-scroll p 5 20) (page-scroll p 6 20)
+(check (said p) "{{:load NIL} {:resize {60 20}} {:scroll {6 20}}}")
+(page-leave p "grid!h/z")
+(check (page-value p :out) "{{:load NIL} {:resize {60 20}} {:scroll {6 20}} {:unload \"grid!h/z\"}}")
+(page-return p)
+(check (contains? (said p) ":return") T)
+; ... an :unload that waits holds nobody up
+(def {p} (with "" "(on :page :unload (fn {id d} {do (say 1) (nap 3) (say 2)}))" ""))
+(def {from} (clock)) (page-leave p NIL)
+(check [(< (- (clock) from) 1) (page-value p :out)] {T "{1}"})
+; ... :error, its page's handlers' and its code's own, and what's done without
+(def {bad} "(on :b :press (fn {id d} {error \"oh\" :inval}))")
+(def {p} (with "" bad inputs)) (page-act p :b :press) (page-run p 1)
+(check (p :alerts) {"oh"})
+(def {p} (with "" (+ "(on :page :error (fn {id d} {do (say d) NIL}))" bad) inputs)) (page-act p :b :press)
+(check [(said p) (p :alerts)] {"{{\"oh\" :inval}}" NIL})
+(def {p} (with "" (+ "(on :page :error (fn {id d} {do (say d) T}))" bad) inputs)) (page-act p :b :press)
+(check [(said p) (p :alerts)] {"{{\"oh\" :inval}}" {"oh"}})
+(def {p} (with "" "(on :page :error (fn {id d} {error \"again\"})) (on :page :load (fn {id d} {error \"first\"}))" ""))
+(check (p :alerts) {"again"})
+(def {p} (with "" "(on :b :error (fn {id d} {error \"again\"})) (on :b :press (fn {id d} {error \"first\"}))" inputs)) (page-act p :b :press)
+(check (try (do (page-run p 2) :ran) :stopped) :ran)           ; (never the program's error)
+
+; ---- The keys': those the program gives it
+(def {p} (with "" "(on :keys :press (fn {id d} {say d}))" ""))
+(check (page-key p \a) T)
+(check (said p) "{\\a}")
+(check (page-key (with "" "" "") \a) NIL)
+
+; ---- The page's own
+(def {p} (with "" "(on :game :won (fn {id d} {say [id d]})) (signal :game :won 120) (signal :game :lost NIL)" ""))
+(check (said p) "{{:game 120}}")
+; ... which does no more than its handlers do
+(def {p} (with "" "(on :page :load (fn {id d} {do (signal :go :press NIL) (signal :f :submit NIL) (signal :l :follow \"x\")}))" inputs))
+(page-run p 1)
+(check [(p :go) (p :asking) (p :wanted)] {NIL 0 NIL})
+(check (said (with "" "(start {say (await :game :won)}) (signal :game :won 5)" "")) "{5}")
+
+; ---- Looks from its code
+(def {p} (with "~look(name: x, ink: red)" "(say (look :x :ink)) (say (look :x :text)) (set-look :x :ink \"blue\") (say (look :x :ink)) (set-look :b :ink \"red\") (say (look :b :text))" "~x{word}"))
+(check (said p) "{\"red\" NIL \"blue\" \"bold\"}")
+(check ((with "" "(set-look :x :size \"12\")" "") :alerts) {"A look has no property size"})
+
+; ---- Its reader's looks are the last, over its own and its code's; and none of the page's at all
+(def {p} (with "~look(name: x, ink: red)" "(set-look :x :ink \"blue\")" "~x{word}"))
+(page-looks p (idml-read "~look(name: x, ink: green)"))
+(check (looks-get (p :looks) :x :ink) "green")
+(page-looks p NIL)
+(check (looks-get (p :looks) :x :ink) "blue")
+(hash-put p {:no-looks T}) (page-looks p NIL)
+(check (looks-get (p :looks) :x :ink) NIL)
+
+; ---- Looks from another document, on the page's own host
+(def {dir} (format "{}/looks-{}" (or $TEMP $TMPDIR "/tmp") (pid)))
+(mkdir dir)
+(write-file (+ dir "/a.idml") "~idml{~metadata{~look(name: x, ink: red)~look(name: y, ink: red)~palette(alarm: green)~looks(surf: b.idml)~code{(alert \"ran\")}}}")
+(write-file (+ dir "/b.idml") "~look(name: x, ink: magenta)")
+(write-file (+ dir "/c.idml") "~idml{~metadata{~look(name: z, ink: cyan)~look(name: x, ink: cyan)}}")
+(write-file (+ dir "/bad.idml") "~p{")
+(def {port} (+ 20000 (random 20000)))
+(def {server} (spawn "danlang" (+ grid-dir "serve.dl") (to-str port) dir))
+(def {tries} 0)
+(while (and (< tries 50) (nil? (try (do (close (dial "localhost" port)) T) NIL))) (def {tries} (+ tries 1)) (sleep 1/10))
+(fun {asks looks} {do
+  =(p (page-open #([[:surf (surf-parse (format "grid!localhost:{}/p.idml" port))] [:type "text/idml"] [:text (str-join ["~idml{~metadata{" looks "}~document{x}}"])]])))
+  =(before (looks-get (p :looks) :x :ink))
+  (page-run p 8)
+  [before (map (fn {n} {looks-get (p :looks) n :ink}) {:x :y :z}) (looks-colour (p :looks) "alarm") (p :alerts)]})
+(check (asks "~looks(surf: a.idml)~looks(surf: c.idml)") {NIL {"cyan" "red" "cyan"} 2 NIL})
+(check (asks "~looks(surf: a.idml)~look(name: x, ink: white)") {"white" {"white" "red" NIL} 2 NIL})
+(check (asks "~looks(surf: none.idml)~looks(surf: bad.idml)~looks(surf: grid!elsewhere/a.idml)~looks(surf: c.idml)") {NIL {"cyan" NIL "cyan"} 9 NIL})
+(kill server) (def {server} NIL)
+(each {f {"/a.idml" "/b.idml" "/c.idml" "/bad.idml" ""}} (remove (+ dir f)))

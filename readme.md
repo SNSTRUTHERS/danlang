@@ -121,16 +121,20 @@ Others, each loaded by its name (`(use "events")`); `reference.md`, section 5, h
     events      what happens, and what's to be done then: keys, timers, connections, Ctrl-C, a program's own events;
                 a handler can wait in the middle, and other things go on meanwhile
     idml        IDML, the grid's markup language, read into lists and written again
+    looks       How a page's elements are shown: IDML's looks and palettes
+    layout      A page laid out in rows of characters, by its looks
+    ansi        such rows as a terminal's text, with ANSI's attributes and colours
+    textsurf    The grid's text browser
     ninep       9P2000, Plan 9's file protocol: a client, and a file server made of functions
     grid        documents at SURFs (grid!host/path), by five verbs (select, create, update ...), over 9P
     page        a document as a page: its elements, and its code, run in a closed scope
     talk        a server's conversation with a page's reader, over several pages, written as one function
 
-The last five are the grid, a prototype of another web, after Dylan Beattie's talk "The Web That Never Was".  To try
+The last nine are the grid, a prototype of another web, after Dylan Beattie's talk "The Web That Never Was".  To try
 it, from danlang's folder, in two windows:
 
     dotnet run -- grid/serve.dl                     its demonstration site, for this machine alone (Ctrl-C ends it)
-    dotnet run -- grid/surf.dl grid!localhost/      a text browser (q ends it)
+    dotnet run -- grid/textsurf.dl grid!localhost/      a text browser (? has its keys, q ends it)
 
 These libraries' tests are `tests/grid/run.dl` (some start a server, so `danlang` has to be on the path).  The Hydra-16's
 hylang doesn't have them yet.

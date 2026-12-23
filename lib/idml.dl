@@ -15,8 +15,10 @@
 ; Elements that stand on their own (any other is part of the text round it), and those that hold them: loose text in
 ; one is paragraphs
 (def {idml.blocks} #({{:idml T} {:metadata T} {:title T} {:document T} {:code T} {:h1 T} {:h2 T} {:h3 T} {:h4 T} {:h5 T}
-  {:h6 T} {:p T} {:pre T} {:hr T} {:list T} {:item T} {:quote T} {:form T} {:input T}}))
-(def {idml.holders} #({{:idml T} {:metadata T} {:document T} {:list T} {:quote T} {:form T}}))
+  {:h6 T} {:p T} {:pre T} {:hr T} {:list T} {:item T} {:quote T} {:form T} {:input T}
+  {:steps T} {:table T} {:row T} {:head T} {:cell T} {:palette T} {:look T} {:looks T}}))
+(def {idml.holders} #({{:idml T} {:metadata T} {:document T} {:list T} {:steps T} {:quote T} {:form T} {:table T}
+  {:row T}}))
 
 (fun {idml.space? c} {or (eq c \space) (eq c \lf) (eq c \tab)})
 (fun {idml.one-of? c chars} {>=0 (index-of chars c)})

@@ -1,0 +1,66 @@
+; ansi.dl - rows of a layout as a terminal's text: styles as SGR, ANSI's text attributes and colours
+;
+;   (ansi-style style looks term)   the sequence for a style, {attributes ink paper}, from whatever was before it
+;   (ansi-row row looks term)       a row's text with its styles, plain at its end
+;   (ansi-out s)                    a page's text as a terminal takes it: UTF-8
+;   (ansi-term)                     what this terminal can do, by its environment
+; A terminal is a hash: :colours (0, 16, 256 or :rgb) and :attributes, those of looks.text it has.  One it hasn't got is
+; shown by something else, as the specification says (part 5); a colour it hasn't, by the nearest
+(use "looks")
+
+(def {ansi.codes} #({{:bold "1"} {:dim "2"} {:italic "3"} {:underline "4"} {:blink "5"} {:reverse "7"} {:strike "9"}}))
+
+(fun {ansi-term} {do
+  =({term true-colour} (or $TERM "") (or $COLORTERM ""))
+  #([[:colours (cond
+      {$NO_COLOR 0}
+      {(or $WT_SESSION (elem? true-colour {"truecolor" "24bit"})) :rgb}
+      {(contains? term "256") 256}
+      {T 16})]
+    [:attributes {:bold :dim :italic :underline :blink :reverse :strike}]])})
+
+; An attribute as it can be shown: {attribute ink}, either NIL
+(fun {ansi.instead a has} {cond
+  {(elem? a has) [a NIL]}
+  {(eq a :italic) (if (elem? :underline has) [:underline NIL] [NIL "accent"])}
+  {(eq a :underline) [NIL "accent"]}
+  {(eq a :blink) [(if (elem? :reverse has) :reverse NIL) NIL]}
+  {(eq a :strike) (ansi.instead :dim has)}
+  {(eq a :dim) [NIL "quiet"]}
+  {T [NIL NIL]}})
+
+(fun {ansi.colour c base bright extended} {cond
+  {(nil? c) NIL}
+  {(qexpr? c) [(str-join [extended ";2;" (str-join (map to-str c) ";")])]}
+  {(< c 8) [(to-str (+ base c))]}
+  {(< c 16) [(to-str (+ bright (- c 8)))]}
+  {T [(str-join [extended ";5;" (to-str c)])]}})
+
+(fun {ansi-style style looks term} {do
+  =({attrs ink paper} (fst style) (snd style) (thd style))
+  =({colours has codes} (hash-get term :colours) (hash-get term :attributes) NIL)
+  (each {a attrs} (do
+    =(shown (ansi.instead a has))
+    (if (and (fst shown) (not (elem? (hash-get ansi.codes (fst shown)) codes))) (set! {codes} (join codes [(hash-get ansi.codes (fst shown))])))
+    (if (and (snd shown) (eq ink "ink")) (set! {ink} (snd shown)))))
+  =(colour (fn {name} {do =(c (looks-colour looks name)) (if (eq colours :rgb) c (colour-near c colours))}))
+  (str-join ["\e[" (str-join (join ["0"] codes (if (eq colours 0) NIL
+    (join (ansi.colour (colour ink) 30 90 "38") (ansi.colour (colour paper) 40 100 "48")))) ";") "m"])})
+
+(fun {ansi-out s} {
+  if (all? (fn {c} {< (char-code c) 128}) (str-chars s)) s
+    (str-join (map (fn {c} {do =(n (char-code c)) (if (< n 128) (to-str c) (str-join [(code-char (+ 192 (div n 64))) (code-char (+ 128 (mod n 64)))]))}) (str-chars s)))})
+
+(fun {ansi-row row looks term} {do
+  =({out at was} NIL 0 NIL)
+  =(put (fn {sgr s} {do
+    (if (neq sgr was) (set! {out} (cons sgr out)))
+    (set! {was} sgr)
+    (set! {out} (cons s out))}))
+  (each {r row} (do
+    (if (> (fst r) at) (put "\e[0m" (str-repeat " " (- (fst r) at))))
+    (if (elem? :hidden (fst (thd r)))
+      (put (ansi-style [(filter (fn {a} {eq a :reverse}) (fst (thd r))) (snd (thd r)) (thd (thd r))] looks term) (str-repeat " " (len (snd r))))
+      (put (ansi-style (thd r) looks term) (ansi-out (snd r))))
+    (set! {at} (+ (fst r) (len (snd r))))))
+  (str-join (reverse (cons "\e[0m" out)))})

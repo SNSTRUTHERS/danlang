@@ -1,6 +1,6 @@
 ; serve.dl - the grid's demonstration site: danlang grid/serve.dl [PORT [-q]], till Ctrl-C (this machine alone can reach it;
 ;   -q: what it's asked isn't shown)
-;   and in another window: danlang grid/surf.dl grid!localhost/
+;   and in another window: danlang grid/textsurf.dl grid!localhost/
 (use "talk")
 (def {here} (do
   =(cut (max (last-index-of (fst args) "/") (last-index-of (fst args) "\\")))

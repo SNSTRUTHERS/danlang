@@ -454,7 +454,8 @@ an atom's or symbol's name).
 | `(time)`, `(date [t])`, `(date-parts [t])`, `(seconds-of y m d [h mi s])` | Seconds since 2000-01-01; `"YYYY-MM-DD hh:mm:ss"`; a hash of `:year` ... `:weekday`; a time's seconds |
 | `(ticks)`, `(tick-rate)`, `(sleep secs)` | The clock's ticks (0-32767, 200 a second); 200; NIL after that long (a fraction too) |
 | `(clock)` | The seconds since the program started, a fixed decimal (to the millisecond) |
-| `(key)`, `(key?)` | The next key, raw (unechoed, as it comes): a character, or an atom for the terminal's keys (`:up`, `:down`, `:left`, `:right`, `:home`, `:end`, `:ins`, `:del`, `:pgup`, `:pgdn`, `:f1` ... `:f12`), a key past a byte as its UTF-8 bytes, one at a time; whether one is waiting (a read that doesn't wait).  The console is raw from then till the next line is read |
+| `(key)`, `(key?)` | The next key, raw (unechoed, as it comes): a character, or an atom for the terminal's keys (`:up`, `:down`, `:left`, `:right`, `:home`, `:end`, `:ins`, `:del`, `:pgup`, `:pgdn`, `:backtab` (Shift-Tab), `:f1` ... `:f12`), a key past a byte as its UTF-8 bytes, one at a time; whether one is waiting (a read that doesn't wait).  The console is raw from then till the next line is read |
+| `(screen-size)` | `{columns lines}`, the console's; NIL if the output isn't one |
 | `(on-note f)` | NIL: Ctrl-C's note, `:interrupt`, given to `f` (a function, or NIL for none) at the next call or loop step; what was running goes on if `f`'s value isn't NIL, else (and with none) it's the error `:intr`.  On the Hydra, each note the task gets (but a kill), an atom (`:interrupt`, `:hangup`, `:alarm`, `:brk`) or its number |
 | `(bit-and n...)`, `(bit-or n...)`, `(bit-xor n...)`, `(bit-not n)`, `(shl n k)`, `(shr n k)`, `(bit? n k)` | On integers (two's complement, of any size) |
 | `(hex n [width])`, `(bin n [width])` | Digits in upper case, at least `width` of them |
@@ -557,7 +558,7 @@ A connection is a stream, read and written as a file is (`read-line`, `read-byte
 `lib/dice.dl`: dice for games.  `lib/screen.dl`: the terminal's screen (`cls`, `at`, `color` ...).
 
 The libraries below are loaded by `use`: `(use "events")`.  Each loads those it's made with.  The grid's (`idml`,
-`ninep`, `grid`, `page`, `talk`) are a prototype, and may change.
+`looks`, `ninep`, `grid`, `page`, `layout`, `ansi`, `textsurf`, `talk`) are a prototype, and may change.
 
 ### Events: `lib/events.dl`
 
@@ -629,7 +630,7 @@ IDML, the interlinked document markup language, is text with elements in it:
   value with a comma or a bracket in it goes in quotes.
 * `~~`, `~{` and `~}` are the characters.  A `~` that starts no element is text, and so are braces that balance.
 * `~code{...}` is danlang code, left as it is to its own closing brace.
-* Text on its own in a document (or in `idml`, `metadata`, `list`, `quote` or `form`) is made paragraphs, `p`.  So plain
+* Text on its own in a document (or in `idml`, `metadata`, `list`, `steps`, `quote`, `form`, `table` or `row`) is made paragraphs, `p`.  So plain
   text is a document already.
 
 A document is read as a list of texts and elements, an element as `{:name {{:attribute "value"}...} content...}`:
@@ -641,6 +642,24 @@ A document is read as a list of texts and elements, an element as `{:name {{:att
 | `(idml-attr element :name)` | An attribute's value, a string; NIL if it isn't there |
 | `(idml-text element)` | Its text, with that of the elements in it |
 | `(idml-find items :name)` | The elements of a name, however deep, in the document's order |
+
+### Looks: `lib/looks.dl`
+
+How a page's elements are shown, by `~look`, `~palette` and `~looks` elements in its `metadata`.  They're specified, each
+property and rule, in the Hydra-16's `docs/design/idml.md`, part 3.  `(looks-add s (idml-read "~look(name: warning, like:
+quote, ink: alarm)"))` gives `~warning{...}` a look.
+
+| Name | Is |
+| --- | --- |
+| `(new-looks)` | A set of looks: the first ones.  A set is changed in place |
+| `(looks-add set items)` | NIL: the looks and palettes in a list of items taken into it, in order |
+| `(looks-in items)`, `(looks-wanted items)` | Those in a document's metadata; and the SURFs its `~looks` ask for |
+| `(looks-get set name property)` | A property as it was written, or NIL: `(looks-get set :h1 :text)` is `"bold"` |
+| `(looks-set set name property value)` | NIL: a new value, a string or a number; NIL takes it away |
+| `(looks-of set name states)` | A hash of the properties' values, with those of the `when`s in `states` (`{:narrow :chosen}`) laid on |
+| `(looks-when? set name state)` | T if its look has that `when` |
+| `(looks-colour set text)` | A colour, by its name in ANSI or the palette, its number or `#rrggbb`: NIL (the reader's own), 0 to 255, or `{red green blue}` |
+| `(colour-near colour n)` | The nearest to it of the terminal's first `n`, 16 or 256 |
 
 ### 9P: `lib/ninep.dl`
 
@@ -699,13 +718,19 @@ A page is a document its reader can act on, with code of its own.
 | Name | Is |
 | --- | --- |
 | `(page-open document)` | A page of what `(grid :select surf)` gave, its code begun |
-| `(page-act page id event [data])` | NIL: its reader did something: `:press`ed a button, `:follow`ed a link, or `:change`d an input to `data` |
+| `(page-act page id event [data])` | NIL: its reader did something: `:press`ed a button, `:follow`ed a link, or `:change`d an input to `data` (`:edit`: so far) |
+| `(page-choose page id)`, `(page-over page id)` | NIL: what its reader's keys act on now; what the mouse is over.  `id` NIL: nothing |
+| `(page-size page columns lines)`, `(page-scroll page first lines)` | NIL: how much of it is shown, and from where |
+| `(page-key page key)` | T if its code wants the keys the program doesn't, and it's given this one; or NIL |
+| `(page-stop page)` | NIL: the document it's going to isn't wanted any more |
+| `(page-leave page surf)`, `(page-return page)` | NIL: its reader leaves it, for `surf` (a string, or NIL), or is back |
+| `(page-looks page items)` | NIL: its reader's own looks, over the page's |
 | `(page-run page secs)` | NIL: what's to happen in it, for `secs` at most (NIL: till nothing more can) |
-| `(page-text page width)` | `{text controls}`: its lines for a terminal, and what a reader can act on, `{kind id}` each (`:link`, `:text`, `:check` or `:button`), numbered from 1 as in the text |
 | `(page-value page id)`, `(page-set page id value)` | An element's value; or NIL, a new one |
 
 A page is a hash: `:surf`, `:title`, `:text` (as it was sent), `:items` (the document as it is now), `:alerts` (what it
-has said to its reader), `:changed` (T if it isn't as `page-text` last had it), `:asking` (how many requests are out)
+has said to its reader), `:changed` (T if it isn't as `page-text` last had it), `:looks` (its set), `:chosen` and `:pressed` (ids), `:no-looks`
+(T, then `page-looks`: the first looks alone), `:asking` (how many requests are out)
 and `:go`, the document to go to next, if there's one: the program opens it.
 
 An element's id is an atom, `:greeting` for `~span(id: greeting){}`; an input's is its name, if it has no id.
@@ -722,7 +747,9 @@ own.
 
 | Name | Is |
 | --- | --- |
-| `(on id event f)`, `(off id event)` | NIL: `(f id data)` is called when the element's event comes, in place of what would be done (as well, if its value is T).  The events: `:press`, `:submit` (data: a hash of the form's inputs), `:change` (the new value), `:follow` (the SURF); and `:load`, of `:page` |
+| `(on id event f)`, `(off id event)` | NIL: `(f id data)` is called when the element's event comes, in place of what would be done (as well, if its value is T).  The events are below |
+| `(signal id event data)` | NIL: an event made to happen, to its handlers alone |
+| `(look name property)`, `(set-look name property v)` | A look's property, a string or NIL; or NIL, a new value for it |
 | `(value id)`, `(set-value id v)` | An input's value, a form's (a hash) or another element's text; or NIL, a new one: a text, a number, or a list of texts and elements |
 | `(attr id :name)`, `(set-attr id :name v)` | An attribute, or NIL, a new value for it (not for its id or name) |
 | `(grid verb surf [x])` | As the grid's, but a document or an answer is its text; `x` is frozen, if it isn't a string.  Only the page's own host and port |
@@ -738,9 +765,78 @@ own.
   set-value :greeting (grid :submit "/greeting" (value element))}))
 ```
 
+**The events** a page's code can ask for.  `:press`, `:follow`, `:submit`, `:error` and `:failed` have something that's done
+without a handler, or with one whose value is T:
+
+| Source | Event | When, and its data |
+| --- | --- | --- |
+| An element's id | `:press` | A button's pressed, or what a look with `when: pressed` lets be; NIL |
+| | `:follow` | A link's followed; the SURF |
+| | `:submit` | A form's sent; a hash of its inputs |
+| | `:change`, `:edit` | An input's new value; and each one as it's typed |
+| | `:choose`, `:leave` | It's what the reader's keys act on; it isn't any more.  NIL |
+| | `:over`, `:out` | The mouse comes over it, and goes.  NIL |
+| | `:loaded`, `:failed` | A picture's come, NIL; or can't be shown, why |
+| `:page` | `:load` | Its code has been run; NIL |
+| | `:unload`, `:return` | It's left, for a SURF (or NIL); it's come back to.  What it was waiting for goes on then |
+| | `:resize`, `:scroll` | `{columns lines}`; `{first-line lines}` |
+| | `:error` | An error nothing caught, `{text code}`; it's an alert, without |
+| `:keys` | `:press` | A key the program has no use for |
+
+Of several `:edit`, `:resize` or `:scroll` that haven't been given yet, only the last is.  An `:error` handler's own error is an
+alert.
+
 A page's code has 2 seconds for each run (its start, and each handler) and 64 MB in all; past either, it's stopped for
 good, and the reader told.  It can have 1,000 handlers and timers, and make 20 requests each time its reader does
 something.
+
+### Layout: `lib/layout.dl`
+
+| Name | Is |
+| --- | --- |
+| `(layout page width [numbers])` | (`numbers` T: with `page-text`'s) The page as rows of characters, a hash: `:rows`, `:actions` and `:places` |
+| `(layout-line row)` | A row's text, what's hidden as spaces |
+| `(page-text page width)` | `{text controls}`: the page as plain lines, and what a reader can act on, `{kind id}` each, numbered from 1 as in the text |
+
+A row is a list of runs, `{column text style id}`: `id` is that of what's acted on there, or NIL, and a style is
+`{attributes ink paper}`, as `{{:bold} "accent" "paper"}`: `looks-colour` has the colours, with the page's `:looks`.
+`:actions` are `{kind id row column}` each, in the document's order, the kind `:link`, `:text`, `:check`, `:button` or
+`:press`.  `:places` is a hash of the row each id is at.  The page's `:visited` (a list of whole SURFs, strings) and
+`:plain` (T: no colours) are the program's to set, for looks' `when`.
+
+### A terminal's text: `lib/ansi.dl`
+
+| Name | Is |
+| --- | --- |
+| `(ansi-row row looks term)` | A layout's row as text with its styles: ANSI's attributes and colours |
+| `(ansi-style style looks term)` | The sequence for a style, from whatever was before |
+| `(ansi-out s)` | A page's text (a byte a character, Latin-1's) as UTF-8 |
+| `(ansi-term)` | What this terminal can do, by `$NO_COLOR`, `$COLORTERM`, `$WT_SESSION` and `$TERM` |
+
+A terminal is a hash: `:colours` (0, 16, 256 or `:rgb`) and `:attributes`, a list of `:bold`, `:dim`, `:italic`,
+`:underline`, `:blink`, `:reverse` and `:strike`.  What it hasn't got is shown by something it has.
+
+### The text browser: `lib/textsurf.dl`
+
+`danlang grid/textsurf.dl grid!localhost/` runs it; `?` has its keys.  Its reader's own files are in `$GRID`, or `.grid` in
+the home folder: `looks.idml`, looks laid over every page's, and `surfer.dl`, code, with all of danlang.  That code can
+ask for what the browser does, `(on :surfer event f)`, `f` given `:surfer` and the data.  What's done without is done too if
+`f`'s value is T:
+
+| Event | Data | Done without |
+| --- | --- | --- |
+| `:start`, `:end` | NIL | The first page is fetched; nothing |
+| `:open` | `{verb surf}`, a document about to be fetched | It's fetched |
+| `:opened` | A page, its code not yet run | It's run |
+| `:shown`, `:closed` | A page, on the screen for the first time; left | |
+| `:failed` | `{surf text code}` | It's said |
+| `:ask` | `{verb surf}`, a page's code's | It's asked; if not, the code has the error `:perm` |
+| `:alert`, `:stopped` | A page's text; `{page code}`, its code stopped | It's said |
+| `:looks` | A page, its looks being made | The reader's are laid on |
+| `:key` | A key | It does what it's for |
+
+So `(on :surfer :open (fn {source what} {not (contains? (snd what) "elsewhere")}))` keeps a host's pages out.  The browser is
+`surfer`, for `(surfer-go surfer surf)`, `(surfer-key surfer key)` and `(surfer-screen surfer)` (its lines).
 
 ### Conversations: `lib/talk.dl`
 
@@ -766,7 +862,7 @@ two pages, if its key is kept.  It isn't hidden: a reader who looks can read wha
 
 ### Programs
 
-`grid/surf.dl` is a text browser, `danlang grid/surf.dl grid!localhost/`; `grid/serve.dl` serves a demonstration site
+`grid/textsurf.dl` is a text browser, `danlang grid/textsurf.dl grid!localhost/`; `grid/serve.dl` serves a demonstration site
 to it, `grid/site/`.
 
 ## 6. The two implementations

@@ -1,0 +1,303 @@
+; surf.dl - the grid's graphical browser (grid/surf.dl runs it): textsurf.dl's, its screen a window, with the mouse, pictures and
+; edges drawn as lines
+;
+;   (surf args)                 the program: args {surf} or none
+;   (new-surf window)           a browser, a hash, drawn in a window (window's); it's textsurf.dl's, so surfer-go, surfer-key,
+;                               surfer-step and the others do for it too, but for:
+;   (surf-draw b)               NIL: the window as it should be, if it isn't
+;   (surf.events b)             NIL: what's happened in the window taken in; what's typed and pressed is in :waiting, for
+;   (surf.next b)               ... the first of those done
+;   (surf.run b surf)           it going, from a page, till its reader ends it, and its window closed
+; Its reader's code (textsurf.dl) has one event more, :mouse, its data {column row buttons}, in the screen's cells from 0; buttons
+; are 1 left, 2 middle, 4 right, and 8 and 16 the wheel, up and down.  Done without: what the mouse does.
+;
+; What's drawn, from the back: the page's rows, its pictures, cut at the browser's own rows, and those.  So nothing a page has can
+; be on them.
+;
+; Pictures (an ~img's surf:, whatever built-in picture reads) are fetched once the page is shown, from the page's own host; another
+; host would learn who read the page, so one of its is only asked for when its reader chooses it.  :pictures-there has them, by
+; their SURFs: a hash each, :state :wanted, :other, :asked, :there (and :surface) or :failed (and :why).  They're the page's that's
+; shown, and fetched again for one come back to
+(use "textsurf")
+
+(def {surf.cell} {8 16})                ; (a letter's size; twice that with m)
+(def {surf.most} 32)                    ; (a page's pictures, and their pixels in all)
+(def {surf.most-pixels} 33554432)
+(def {surf.term} #([[:colours :rgb] [:attributes {:bold :dim :italic :underline :blink :reverse :strike}]]))
+(def {surf.ink surf.paper} {229 229 229} {0 0 0})       ; ("default": the browser's own)
+(def {surf.help} (str-replace surfer.help "  ~row{~head{q}" """  ~row{~head{m}~cell{Bigger letters, or smaller}}
+  ~row{~head{The mouse}~cell{Its left button acts on what's under it; its wheel goes through the page}}
+  ~row{~head{Ctrl-C}~cell{The end}}
+  ~row{~head{q}"""))
+
+(fun {new-surf window} {do
+  =(b (new-surfer 1 1 surf.term))
+  (hash-put b [:window window] [:zoom 1] [:pixels NIL] {:shows 0} {:phase T} {:blinks NIL} {:mouse NIL} {:buttons 0}
+    [:help surf.help] [:takes surf.takes] {:pictures-there #()} {:pictures-of NIL} {:wanted NIL} {:count 0}
+    [:pictures (fn {x room} {surf.place b x room})] [:picture surf.choose-picture])
+  (surf.sized b)
+  b})
+
+; ---- Its size
+
+(fun {surf.w b} {* (b :zoom) (fst surf.cell)})
+(fun {surf.h b} {* (b :zoom) (snd surf.cell)})
+(fun {surf.sized b} {do
+  =(size (window-size (b :window)))
+  (hash-put b [:pixels (surface (fst size) (snd size))])
+  (surfer-size b (max 1 (div (fst size) (surf.w b))) (max 3 (div (snd size) (surf.h b))))
+  (hash-put b {:dirty T})
+  NIL})
+(fun {surf.zoom b} {do
+  (hash-put b [:zoom (- 3 (b :zoom))])
+  (if (b :page) (hash-put (b :page) {:changed T}))        ; (a picture may be shown otherwise, though there's room for as much)
+  (surf.sized b)})
+; Keys that textsurf hasn't
+(fun {surf.takes b k} {cond {(eq k \m) (do (surf.zoom b) T)} {T NIL}})
+
+; ---- Drawn
+
+(fun {surf-draw b} {do
+  (surfer.ready b)
+  (if (b :page) (do (surf.there b) (surf.over b)))
+  (if (and (b :page) ((b :page) :changed)) (surfer.laid b))
+  (if (b :dirty) (do
+    (hash-put b {:dirty NIL} {:blinks NIL})
+    (surf.paint b)
+    (window-show (b :window) (b :pixels))
+    (hash-put b [:shows (1+ (b :shows))])))
+  (surfer.seen b)
+  (surf.fetch b)
+  NIL})
+; What blinks is seen, or not, from now on
+(fun {surf.phase b seen} {
+  if (not (eq (b :phase) seen)) (do (hash-put b [:phase seen]) (if (or (b :blinks) (surfer.cursor b)) (hash-put b {:dirty T})) NIL)})
+
+(fun {surf.paint b} {do
+  =({s rows h n} (b :pixels) (surfer.rows b) (surf.h b) (b :lines))
+  =({colours looks} #() (surfer.its-looks b))
+  =(colour (fn {name default} {do
+    (if (hash-key? colours name) NIL (hash-put colours [name (looks-colour looks name)]))
+    (or (hash-get colours name) default)}))
+  (surface-clear s surf.paper)
+  (dotimes {i (- n 2)} (surf.row b s (nth (1+ i) rows) (1+ i) colour))
+  (if (b :page) (do
+    (surface-clip s 0 h (fst (surface-size s)) (* h (- n 2)))
+    (each {p ((surfer.laid b) :pictures)} (surf.picture b s p colour))
+    (surface-clip s 0 0 (fst (surface-size s)) (snd (surface-size s)))))
+  (surf.row b s (fst rows) 0 colour)
+  (surf.row b s (last rows) (1- n) colour)
+  =(at (surfer.cursor b))
+  (if (and at (b :phase)) (do
+    (surface-pen s surf.ink)
+    =({x y} (* (surf.w b) (1- (snd at))) (1- (* h (fst at))))
+    (surface-bar s x (- y (b :zoom)) (+ x (1- (surf.w b))) y)))
+  NIL})
+(fun {surf.row b s row line colour} {do
+  =({w h} (surf.w b) (surf.h b))
+  (each {r row} (do
+    =({at text style} (fst r) (snd r) (thd r))
+    =({attrs ink paper} (fst style) (colour (snd style) surf.ink) (colour (thd style) surf.paper))
+    (if (elem? :blink attrs) (hash-put b {:blinks T}))
+    (if (elem? :line attrs)
+      (do
+        (surface-cells s (* at w) (* line h) w h (str-repeat " " (len text)) NIL ink paper)
+        (surface-pen s ink)
+        (surf.edge b s at text line (elem? :double attrs)))
+      (surface-cells s (* at w) (* line h) w h text
+        (if (and (elem? :blink attrs) (not (b :phase))) (cons :hidden (filter (fn {a} {neq a :blink}) attrs)) attrs) ink paper))))})
+
+; An edge's + - | = as lines: a - goes to both its sides, a | up and down, and a + to those of the four where one of these goes to
+; it, or, if there's none that way, where there's another +
+(fun {surf.edge b s at text line two} {do
+  =({w h i row} (surf.w b) (surf.h b) 0 (+ ((b :page) :top) (1- line)))
+  (while (< i (len text)) (do
+    =({c n} (char-at text i) 1)
+    (if (surf.across? c) (while (and (< (+ i n) (len text)) (surf.across? (char-at text (+ i n)))) =(n (1+ n))))
+    (surface-edge s (* w (+ at i)) (* line h) (* w n) h (cond
+      {(surf.across? c) 10}
+      {(eq c \|) 5}
+      {T (do
+        =(there (fn {across down} {surf.edge-at b (+ row down) (+ at i across)}))
+        =({left right up down} (there -1 0) (there 1 0) (there 0 -1) (there 0 1))
+        (+ (surf.joins left surf.across? 8 right 2) (surf.joins up (eq \|) 1 down 4)))}) two)
+    =(i (+ i n))))})
+(fun {surf.across? c} {or (eq c \-) (eq c \=)})
+(fun {surf.joins p it? p-is q q-is} {
+  if (or (it? p) (it? q)) (+ (if (it? p) p-is 0) (if (it? q) q-is 0)) (+ (if (eq p \+) p-is 0) (if (eq q \+) q-is 0))})
+; The edge's character at a row of the page's, all of them, and a column; or NIL
+(fun {surf.edge-at b row column} {do
+  =(rows ((surfer.laid b) :rows))
+  =(r (if (and (>= row 0) (< row (len rows))) (surf.run-at (nth row rows) column) NIL))
+  (if (and r (elem? :line (fst (thd r)))) (char-at (snd r) (- column (fst r))) NIL)})
+(fun {surf.run-at row column} {find (fn {r} {and (>= column (fst r)) (< column (+ (fst r) (len (snd r))))}) row})
+
+; ---- Pictures
+
+; A page's, by their SURFs' texts: those there are for the page that's shown
+(fun {surf.there b} {do
+  (if (eq (b :pictures-of) (b :page)) NIL (hash-put b [:pictures-of (b :page)] {:pictures-there #()} {:wanted NIL} {:count 0}))
+  (b :pictures-there)})
+(fun {surf.entry b x} {do
+  =({page all to} (b :page) (surf.there b) (idml-attr x :surf))
+  (if (or (nil? to) (eq to "")) NIL (do
+    =(it (hash-get all to))
+    (if (nil? it) (do
+      =(it #({{:state :wanted}}))
+      =(surf (try (page.surf page to) (do (hash-put it [:state :failed] [:why &err]) NIL)))
+      (hash-put it [:surf surf])
+      (cond
+        {(nil? surf) NIL}
+        {(not (page.own-host? page surf)) (hash-put it {:state :other})}
+        {(>= (b :count) surf.most) (hash-put it {:state :failed} {:why "the page has too many pictures"})}
+        {T (hash-put b [:count (1+ (b :count))])})
+      (if (elem? (it :state) {:wanted :failed}) (hash-put b [:wanted (join (b :wanted) [to])]))
+      (hash-put all [to it])))
+    it))})
+; What an ~img is shown as, with room columns for it (layout.dl's :pictures): as large as it is, or as there's room for
+(fun {surf.place b x room} {do
+  =(it (surf.entry b x))
+  (cond
+    {(nil? it) NIL}
+    {(eq (it :state) :other) :press}
+    {(eq (it :state) :there) (do
+      =(size (surf.fitted b (it :surface) room))
+      [(surf.over-by (fst size) (surf.w b)) (surf.over-by (snd size) (surf.h b)) it])}
+    {T NIL})})
+(fun {surf.over-by n by} {div (+ n (1- by)) by})
+(fun {surf.fitted b picture room} {do
+  =({w h most} (* (b :zoom) (fst (surface-size picture))) (* (b :zoom) (snd (surface-size picture))) (* room (surf.w b)))
+  (if (<= w most) [w h] [most (max 1 (div (* h most) w))])})
+; ... drawn: p is {id row column columns rows its-hash acts-on}
+(fun {surf.picture b s p colour} {do
+  =({page it acts} (b :page) (nth 5 p) (nth 6 p))
+  =(y (- (snd p) (page :top)))
+  (if (and (< y (surfer.height b)) (> (+ y (nth 4 p)) 0)) (do
+    =(size (surf.fitted b (it :surface) (nth 3 p)))
+    =({left up} (* (surf.w b) (thd p)) (* (surf.h b) (1+ y)))
+    (surface-draw s (it :surface) left up (fst size) (snd size))
+    (if (and acts (eq acts (page :chosen))) (do      ; (its cells reversed can't be seen)
+      (surface-pen s (colour "accent" surf.ink))
+      (dotimes {i (* 2 (b :zoom))} (surface-box s (+ left i) (+ up i) (- (+ left (fst size)) 1 i) (- (+ up (snd size)) 1 i)))))))
+  NIL})
+
+; Those wanted asked for, once the page is on the screen; and what couldn't be, told
+(fun {surf.fetch b} {if (and (b :page) (b :wanted) (not (b :new))) (do
+  =({wanted all bad} (b :wanted) (surf.there b) #())
+  (if (eq all (b :pictures-there)) (hash-put b {:wanted NIL}))
+  (each {to wanted} (do
+    =(it (hash-get all to))
+    (cond
+      {(nil? it) NIL}
+      {(eq (it :state) :wanted) (surf.ask b to it NIL)}
+      {(eq (it :state) :failed) (hash-put bad [to (it :why)])}
+      {T NIL})))
+  (if (hash-keys bad) (surf.tell b (hash-key? bad) :failed (hash-get bad))))})
+(fun {surf.ask b to it chosen} {do
+  =({page all} (b :page) (surf.there b))
+  (hash-put it {:state :asked})
+  (page.request page :select (it :surf) "" (fn {got} {if (eq (b :page) page) (surf.come b all to it got chosen) NIL}))})
+(fun {surf.come b all to it got chosen} {do
+  =(why (cond
+    {(tail got) (fst got)}
+    {(not (hash? (fst got))) "it isn't a picture that can be shown"}
+    {T (try (do
+      =(p (picture (hash-get (fst got) :text) surf.paper))
+      =(size (fn {s} {* (fst (surface-size s)) (snd (surface-size s))}))
+      (if (> (foldl + (size p) (map (fn {o} {if (o :surface) (size (o :surface)) 0}) (hash-values all))) surf.most-pixels)
+        "there's no room for it"
+        (do (hash-put it [:surface p] {:state :there}) NIL))) &err)}))
+  (if why (do
+    (hash-put it {:state :failed} [:why why])
+    (if chosen (surfer.say b (str-join [(surf-text (it :surf)) ": " why])))))
+  (hash-put (b :page) {:changed T})
+  (surf.tell b (eq to) (if why :failed :loaded) (fn {to} {why}))})
+; The page's code told, for each element with a picture that's one of these: which's value for its SURF, and data's
+(fun {surf.tell b which event data} {do
+  =(page (b :page))
+  (each {x (idml-find (page :items) :img)} (do
+    =(to (idml-attr x :surf))
+    (if (and to (which to)) (events-signal (page :events) [:element (to-atom (page.id x))] event (data to) NIL))))
+  NIL})
+; Another host's, that its reader has chosen
+(fun {surf.choose-picture b id} {do
+  =(x (page.element (b :page) id))
+  =({to it} (idml-attr x :surf) (surf.entry b x))
+  (if (and it (eq (it :state) :other)) (surfer.tell b :open [:select (surf-text (it :surf))] (fn {} {surf.ask b to it T})))
+  NIL})
+
+; ---- The mouse
+
+; What's in a cell of the screen: its run, of the page's; or NIL
+(fun {surf.at b cell} {
+  if (or (nil? (b :page)) (nil? cell) (< (snd cell) 1) (> (snd cell) (surfer.height b))) NIL (do
+    =({rows row} ((surfer.laid b) :rows) (+ ((b :page) :top) (1- (snd cell))))
+    (if (< row (len rows)) (surf.run-at (nth row rows) (fst cell)) NIL))})
+(fun {surf.cell-of b x y} {[(div x (surf.w b)) (div y (surf.h b))]})
+(fun {surf.over b} {do
+  =(r (surf.at b (b :mouse)))
+  (try (page-over (b :page) (if (and r (> (len r) 4)) (nth 4 r) NIL)) NIL)})
+(fun {surf.told b buttons default} {surfer.tell b :mouse [(fst (b :mouse)) (snd (b :mouse)) buttons] default})
+(fun {surf.moved b x y} {do
+  =(cell (surf.cell-of b x y))
+  (if (neq cell (b :mouse)) (do
+    (hash-put b [:mouse cell])
+    (surf.told b (b :buttons) (fn {} {if (b :page) (surf.over b)}))))
+  NIL})
+(fun {surf.press b x y button} {do
+  (hash-put b [:mouse (surf.cell-of b x y)] [:buttons (bit-or (b :buttons) button)])
+  (surf.told b (b :buttons) (fn {} {if (eq button 1) (try (surf.click b) (surfer.say b &err))}))})
+(fun {surf.release b x y button} {do
+  (hash-put b [:mouse (surf.cell-of b x y)] [:buttons (bit-and (b :buttons) (bit-not button))])
+  (surf.told b (b :buttons) NIL)})
+(fun {surf.wheel b x y turns} {
+  if (or (zero? turns) (nil? (b :page))) NIL (do
+    (hash-put b [:mouse (surf.cell-of b x y)])
+    (surf.told b (bit-or (b :buttons) (if (> turns 0) 8 16)) (fn {} {surfer.scroll b (- ((b :page) :top) (* 3 turns))})))})
+; The left button: what's there acted on.  What was being typed is done with, unless it's there
+(fun {surf.click b} {do
+  (hash-put b {:said NIL} {:line NIL} {:dirty T})
+  =(r (surf.at b (b :mouse)))
+  =(id (if r (nth 3 r) NIL))
+  (if (and (b :edit) id (eq id (fst (b :edit)))) NIL (do
+    (if (b :edit) (surfer.edited b))
+    =(it (if id (find (fn {a} {eq (snd a) id}) ((surfer.laid b) :actions)) NIL))
+    (if it (do (surfer.pick b id) (surfer.act b (fst it) id)))))})
+
+; ---- What happens in the window
+
+(fun {surf.events b} {do
+  =(e (window-event (b :window)))
+  (while e
+    (surf.event b e)
+    =(e (window-event (b :window))))
+  NIL})
+(fun {surf.event b e} {do
+  =({kind x y} (fst e) (if (tail e) (snd e) NIL) (if (> (len e) 2) (thd e) NIL))
+  (cond
+    {(eq kind :close) (surf.close b)}
+    {(eq kind :key) (if (surfer.is? x 3) (surf.close b) (surfer.typed b x))}
+    {(eq kind :text) (each {c (str-chars x)} (surfer.typed b c))}
+    {(eq kind :mouse) (surf.moved b x y)}
+    {(eq kind :size) (surf.sized b)}
+    {T (hash-put b [:waiting (join (b :waiting) [e])])})})      ; (pressed on the page that comes, if one's on its way)
+(fun {surf.close b} {if (b :going) (do (hash-put b {:waiting NIL}) (surfer.end b))})
+(fun {surf.done b e} {
+  if (qexpr? e) (do
+    =(f (cond {(eq (fst e) :press) surf.press} {(eq (fst e) :release) surf.release} {T surf.wheel}))
+    (f b (snd e) (thd e) (nth 3 e)))
+    (surfer-key b e)})
+(fun {surf.next b} {if (b :waiting) (do
+  =(e (fst (b :waiting)))
+  (hash-put b [:waiting (tail (b :waiting))])
+  (surf.done b e))})
+
+(fun {surf.run b where} {
+  surfer.run b where #([[:read surf.events] [:act surf.done]
+    [:draw (fn {b} {do (surf.phase b (even? (floor (* 2 (clock))))) (surf-draw b)})]
+    [:rest (fn {b} {do =(e (window-event (b :window) 0.02)) (if e (surf.event b e)) NIL})]
+    [:end (fn {b} {window-close (b :window)})]])})
+(fun {surf args} {do
+  =(b (new-surf (window 800 600 "surf")))
+  (surfer-home b (or $GRID (+ (or $HOME $USERPROFILE ".") "/.grid")))
+  (surf.run b (if args (fst args) NIL))})

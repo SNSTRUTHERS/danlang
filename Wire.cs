@@ -68,6 +68,7 @@ public partial class Builtins {
             }
             case LVal.LE.BUFFER: return LVal.Err("'freeze': a buffer can't be sent");
             case LVal.LE.STREAM: return LVal.Err("'freeze': a stream can't be sent");
+            case LVal.LE.THING: return LVal.Err($"'freeze': a {v.ThingValue!.Kind} can't be sent");
             default: return LVal.Err($"'freeze': it can't be sent: {ClosedScope.Short(v)}");
         }
     }

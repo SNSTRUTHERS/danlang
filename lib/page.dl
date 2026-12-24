@@ -11,6 +11,7 @@
 ;   (page-leave page surf), (page-return page)    it's left (surf, a text, where to, or NIL), and come back to
 ;   (page-stop page)            the document it's going to isn't wanted any more
 ;   (page-looks page items)     its reader's own looks, as idml-read has them, over all of the page's
+; A program that shows pictures gives the document a :pictures, as layout.dl has it: each ~img has an id then.
 ; (page-text and layout, what it looks like, are lib/layout.dl's)
 ; A page is a hash: :surf, :title, :text (its document as it was sent), :items (its document as it is now), :alerts (what it has said to its reader, in order),
 ; :asking (how many requests are out), :changed (T once it isn't as it was last shown: page-text makes it NIL), :looks (looks.dl's set), :chosen and :pressed (ids), :no-looks (T: the first looks alone, from the next page-looks on) and :go, the document to go to, if there's one
@@ -83,7 +84,7 @@
     {T (error (format "{}: it's {}, which can't be shown" at type) :inval)}))
   =(titles (idml-find items :title))
   =(page #([[:surf surf] [:text text] [:title (if titles (str-trim (idml-text (fst titles))) at)] [:events (new-events)] [:last 0]
-    {:alerts NIL} {:go NIL} {:chosen NIL} {:over NIL} {:pressed NIL} {:sheets NIL} {:restyled NIL} [:reader (hash-get document :reader)] [:hook (hash-get document :hook)] {:size NIL} {:asked 0} {:stopped NIL} {:wanted NIL} {:asking 0}]))
+    {:alerts NIL} {:go NIL} {:chosen NIL} {:over NIL} {:pressed NIL} {:sheets NIL} {:restyled NIL} [:reader (hash-get document :reader)] [:hook (hash-get document :hook)] [:pictures (hash-get document :pictures)] {:size NIL} {:asked 0} {:stopped NIL} {:wanted NIL} {:asking 0}]))
   (hash-put page [:looks (new-looks)] [:own (looks-in items)] [:items items])
   (page.restyle page)
   (page.sheets page (take page.most-sheets (looks-wanted items)))
@@ -164,7 +165,7 @@
 (fun {page.known page items} {
   map (fn {x} {cond
     {(string? x) x}
-    {(and (or (elem? (fst x) {:link :form :input}) (looks-when? (page :looks) (fst x) :pressed)) (nil? (page.id x))) (do
+    {(and (or (elem? (fst x) {:link :form :input}) (and (eq (fst x) :img) (page :pictures)) (looks-when? (page :looks) (fst x) :pressed)) (nil? (page.id x))) (do
       (hash-put page [:last (1+ (page :last))])
       (join [(fst x) (join (snd x) [[:id (format "auto-{}" (page :last))]])] (page.known page (drop 2 x))))}
     {T (join [(fst x) (snd x)] (page.known page (drop 2 x)))}}) items

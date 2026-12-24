@@ -23,6 +23,10 @@
 ;   :stopped {page code}, a page's code: said    :looks page, its looks being made: the reader's laid on
 ;   :key key: done                               :end NIL
 ; and the browser itself as surfer
+;
+; lib/surf.dl's browser is this one with a window for its screen.  What it does otherwise is in the browser's hash: :pictures,
+; what each page's document is given (layout.dl), :picture, (f b id), when a picture that's chosen is acted on, :takes, (f b key),
+; T if it has done a key of its own, and :help, the page ? shows; and it has its own ways for surfer.run
 (use "layout")
 (use "ansi")
 (use "screen")
@@ -30,6 +34,7 @@
 (fun {new-surfer columns lines term} {do
   =(b #([[:columns columns] [:lines lines] [:term term] [:events (new-events)]
     {:page NIL} {:back NIL} {:going T} {:script NIL} {:line NIL} {:asks NIL} {:edit NIL} {:said NIL} {:numbers NIL} {:reader NIL}
+    {:waiting NIL} {:pictures NIL} {:picture NIL} {:takes NIL} [:help surfer.help]
     {:visited NIL} {:fetching NIL} {:last 0} {:laid NIL} {:found NIL} {:find ""} {:drawn NIL} {:dirty T} {:new NIL} {:seen 0}]))
   (def {surfer} b)
   (hash-put events.own [:failed (fn {source e} {surfer.say b (e :message)})])
@@ -81,7 +86,7 @@
 (fun {surfer.arrived b document how} {do
   =(document (hash-clone document))
   (hash-put document [:hook (fn {event data default} {
-    surfer.tell b event data (if (eq event :failed) (fn {} {surfer.say b (snd data)}) default)})] [:reader (b :reader)])
+    surfer.tell b event data (if (eq event :failed) (fn {} {surfer.say b (snd data)}) default)})] [:reader (b :reader)] [:pictures (b :pictures)])
   =(page (try (page-open document) (do (surfer.failed b (hash-get document :surf) &err &code) NIL)))
   (if page (do
     =(old (b :page))
@@ -184,7 +189,8 @@
     =({rows height} (len ((b :laid) :rows)) (surfer.height b))
     =(at (if (> rows height) (format " {}%" (div (* 100 (min rows (+ (page :top) height))) rows)) ""))
     =(what (str-join [(or (page :label) (page.clean (surf-text (page :surf)))) "  " (str-replace (page.clean (page :title)) "\n" " ")]))
-    (+ (str-pad-right (surfer.cut what (- width (len at))) (- width (len at))) at)) "The grid"))
+    =(room (max 0 (- width (len at))))
+    (+ (str-pad-right (surfer.cut what room) room) at)) "The grid"))
   [[0 (str-pad-right (surfer.cut text width) width) surfer.bar NIL]]})
 (fun {surfer.bottom b} {do
   =(width (1- (b :columns)))         ; (a terminal may go on to a new line after its last character)
@@ -218,15 +224,23 @@
   (join [(surfer.top b)] rows (repeat (max 0 (- height (len rows))) NIL) [(surfer.bottom b)])})
 (fun {surfer-screen b} {map layout-line (surfer.rows b)})
 
-(fun {surfer-draw b} {do
+; What's to be known before the screen's drawn: the page's rows, and where in them its reader's gone to; and after
+(fun {surfer.ready b} {do
   =(page (b :page))
   (if (and page (page :part)) (do
     =(row (hash-get ((surfer.laid b) :places) (to-atom (str-lower (page :part)))))
     (hash-put page {:part NIL})
     (if row (surfer.scroll b row))))
   (if (and page (page :changed)) (surfer.laid b))
+  NIL})
+(fun {surfer.seen b} {do
+  (if (and (b :page) (b :new)) (do (hash-put b {:new NIL}) (surfer.tell b :shown (b :page) NIL)))
+  NIL})
+(fun {surfer.its-looks b} {if (b :page) ((b :page) :looks) (new-looks)})
+(fun {surfer-draw b} {do
+  (surfer.ready b)
   (if (b :dirty) (do
-    =({rows looks was out n} (surfer.rows b) (if page (page :looks) (new-looks)) (b :drawn) NIL 0)
+    =({rows looks was out n} (surfer.rows b) (surfer.its-looks b) (b :drawn) NIL 0)
     (hash-put b {:dirty NIL})
     =(texts (map (fn {r} {[(if r (ansi-row r looks (b :term)) "") (layout.end r)]}) rows))
     (if (nil? was) (set! {out} {"\e[0m\e[2J"}))
@@ -239,8 +253,7 @@
     (if (or out (neq at (b :cursor)))
       (write (str-join (join ["\e[?25l"] (reverse out) (if at [(format "\e[{};{}H\e[?25h" (fst at) (snd at))] NIL)))))
     (hash-put b [:cursor at])))
-  (if (and page (b :new)) (do (hash-put b {:new NIL}) (surfer.tell b :shown page NIL)))
-  NIL})
+  (surfer.seen b)})
 ; Where typing is: {line column}, from 1; NIL: nowhere
 (fun {surfer.cursor b} {cond
   {(b :line) [(b :lines) (1+ (layout.end (surfer.bottom b)))]}
@@ -273,10 +286,11 @@
   (cond
     {(b :line) (surfer.key-line b k)}
     {(b :edit) (surfer.key-edit b k)}
+    {(and (b :takes) ((b :takes) b k)) NIL}
     {(surfer.is? k 27) (surfer.stop b)}
     {(eq k \q) (surfer.end b)}
     {(eq k \g) (surfer.ask b "Go to: ")}
-    {(eq k \?) (surfer.own b "Keys" "text/idml" surfer.help)}
+    {(eq k \?) (surfer.own b "Keys" "text/idml" (b :help))}
     {(surfer.is? k 12) (hash-put b {:drawn NIL} {:dirty T})}
     {(nil? page) NIL}
     {(eq k :down) (surfer.scroll b (1+ (page :top)))}
@@ -366,21 +380,27 @@
   (cond
     {(eq kind :link) (page-act page id :follow)}
     {(eq kind :check) (page-act page id :change (not (page-value page id)))}
+    {(eq kind :picture) ((b :picture) b id)}
     {(eq kind :text) (hash-put b [:edit [id (page-value page id)]] {:dirty T})}
     {T (page-act page id :press)})})
 (fun {surfer.put b id text} {do (page-act (b :page) id :edit text) (page-act (b :page) id :change text)})
 
-; Typing in an input
+; Typing in an input; and done with
+(fun {surfer.edited b} {do
+  =({page id old} (b :page) (fst (b :edit)) (snd (b :edit)))
+  =(now (try (page-value page id) old))
+  (hash-put b {:edit NIL} {:dirty T})
+  (if (neq now old) (page-act page id :change now))
+  NIL})
 (fun {surfer.key-edit b k} {do
   =({page id old} (b :page) (fst (b :edit)) (snd (b :edit)))
   =(now (try (page-value page id) NIL))
-  =(done (fn {} {do (hash-put b {:edit NIL} {:dirty T}) (if (neq now old) (page-act page id :change now))}))
   (cond
     {(not (string? now)) (hash-put b {:edit NIL} {:dirty T})}      ; (the page's code took it away)
     {(surfer.is? k 27) (do (hash-put b {:edit NIL} {:dirty T}) (if (neq now old) (page-act page id :edit old)))}
-    {(surfer.enter? k) (do (done) (surfer.send b id))}
-    {(surfer.is? k 9) (do (done) (surfer.choose b 1))}
-    {(eq k :backtab) (do (done) (surfer.choose b -1))}
+    {(surfer.enter? k) (do (surfer.edited b) (surfer.send b id))}
+    {(surfer.is? k 9) (do (surfer.edited b) (surfer.choose b 1))}
+    {(eq k :backtab) (do (surfer.edited b) (surfer.choose b -1))}
     {(surfer.rub? k) (if (neq now "") (page-act page id :edit (surfer.rubbed now)))}
     {(surfer.letter? k) (page-act page id :edit (+ now (to-str k)))}
     {T NIL})})
@@ -408,32 +428,39 @@
     (surfer.keys b where))
   NIL})
 
-; Keys typed while a page is on its way wait for it, but Esc
 (fun {surfer.keys b where} {do
-  =({waiting turns} NIL 0)
-  =(end (fn {} {write (str-join ["\e[0m\e[?25h" (format "\e[{};1H" (b :lines)) "\e[K"])}))
+  =(turns 0)
+  (surfer.run b where #([
+    [:read (fn {b} {do
+      (while (key?) (surfer.typed b (key)))
+      (if (zero? (mod turns 10)) (do =(size (screen-size)) (if size (surfer-size b (fst size) (snd size)))))
+      (set! {turns} (1+ turns))})]
+    [:act surfer-key] [:draw surfer-draw] [:rest (fn {b} {sleep 0.02})]
+    [:end (fn {b} {write (str-join ["\e[0m\e[?25h" (format "\e[{};1H" (b :lines)) "\e[K"])})]]))})
+; A key come: those typed while a page is on its way wait for it, but Esc
+(fun {surfer.typed b k} {cond
+  {(nil? k) (hash-put b {:going NIL})}      ; (the end of what's typed, if it isn't a console)
+  {(and (surfer.is? k 27) (surfer-busy? b)) (do (hash-put b {:waiting NIL}) (surfer-key b k))}
+  {T (hash-put b [:waiting (join (b :waiting) [k])])}})
+; The browser going, till its reader ends it: ways are how, functions of it: :read, what's come from its reader (surfer.typed's,
+; or :waiting's), :act, one of those done, :draw, :rest, for a little, and :end
+(fun {surfer.run b where ways} {do
+  =({read act draw rest end} (ways :read) (ways :act) (ways :draw) (ways :rest) (ways :end))
   (try (do
       (surfer-start b where)
       (while (b :going)
         (surfer-step b 0.03)
-        (while (key?) (do
-          =(k (key))
-          (cond
-            {(nil? k) (hash-put b {:going NIL})}      ; (the end of what's typed, if it isn't a console)
-            {(and (surfer.is? k 27) (surfer-busy? b)) (do =(waiting NIL) (surfer-key b k))}
-            {T =(waiting (join waiting [k]))})))
-        (if (b :new) (surfer-draw b))
-        (while (and waiting (b :going) (not (surfer-busy? b))) (do
-          =(k (fst waiting))
-          =(waiting (tail waiting))
-          (surfer-key b k)
-          (if (or (b :new) (surfer.enter? k)) (surfer-draw b))))       ; (seen, though its reader has typed on)
-        (if (zero? (mod turns 10)) (do =(size (screen-size)) (if size (surfer-size b (fst size) (snd size)))))
-        =(turns (1+ turns))
-        (if (b :going) (surfer-draw b))
-        (sleep 0.02)))
-    (do (end) (error &err &code)))
-  (end)})
+        (read b)
+        (if (b :new) (draw b))
+        (while (and (b :waiting) (b :going) (not (surfer-busy? b))) (do
+          =(k (fst (b :waiting)))
+          (hash-put b [:waiting (tail (b :waiting))])
+          (act b k)
+          (if (or (b :new) (surfer.enter? k)) (draw b))))       ; (seen, though its reader has typed on)
+        (if (b :going) (draw b))
+        (rest b)))
+    (do (end b) (error &err &code)))
+  (end b)})
 
 ; Lines: each done once what the one before it began has ended (what goes on for ever, a clock, isn't waited for)
 (fun {surfer.script b where lines typed?} {do

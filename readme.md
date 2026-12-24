@@ -110,6 +110,12 @@ Bits and bytes: `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `shl`, `shr`, `bit?`,
 about (`x: not found`) and its code, `(error-code e)` (`:noent`, `:exist`, `:notempty` ...; a program's own errors can
 have one: `(error "msg" :code)`; a `try` handler has it as `&code`).  `(platform)` and `(hydra?)` say where it runs.
 
+**Drawing and windows.**  `surface` makes a rectangle of pixels, `surface-line`, `surface-text`, `surface-cells` and others draw on it,
+`picture` reads one from a PNG or a BMX file (the Hydra's), and `surface-png` makes a PNG.  `window` opens a window, `window-show` shows a
+surface in it, and `window-event` is what its reader does: keys, text, the mouse, another size, close.  Windows are
+[SDL](https://www.libsdl.org) 3's (zlib licence), by the package ppy.SDL3-CS (MIT), and loaded only when a program opens one.  They've been
+tried on Windows only, not yet on Linux or macOS, though the package has their libraries.
+
 **The library.**  `lib/globals.dl`, loaded first: list functions, `cond` and `case`, math and string helpers (its most
 used, `fst`, `map`, `foldl`, `sum`, `==`, `not`, `1+` ..., are built in: `LibraryBuiltins.cs`),
 `sort-desc`, `best-of`, `use` (a library loaded once: `(use "dice")`) ...  `lib/dice.dl`: dice for games.
@@ -125,16 +131,19 @@ Others, each loaded by its name (`(use "events")`); `reference.md`, section 5, h
     layout      A page laid out in rows of characters, by its looks
     ansi        such rows as a terminal's text, with ANSI's attributes and colours
     textsurf    The grid's text browser
+    surf        ... and its graphical one: in a window, with pictures and the mouse
+    video       drawing on a surface, with the words of hylang's video library
     ninep       9P2000, Plan 9's file protocol: a client, and a file server made of functions
     grid        documents at SURFs (grid!host/path), by five verbs (select, create, update ...), over 9P
     page        a document as a page: its elements, and its code, run in a closed scope
     talk        a server's conversation with a page's reader, over several pages, written as one function
 
-The last nine are the grid, a prototype of another web, after Dylan Beattie's talk "The Web That Never Was".  To try
+All but `events` and `video` are the grid, a prototype of another web, after Dylan Beattie's talk "The Web That Never Was".  To try
 it, from danlang's folder, in two windows:
 
     dotnet run -- grid/serve.dl                     its demonstration site, for this machine alone (Ctrl-C ends it)
     dotnet run -- grid/textsurf.dl grid!localhost/      a text browser (? has its keys, q ends it)
+    dotnet run -- grid/surf.dl grid!localhost/          a graphical one, in a window (the same keys, and the mouse)
 
 These libraries' tests are `tests/grid/run.dl` (some start a server, so `danlang` has to be on the path).  The Hydra-16's
 hylang doesn't have them yet.

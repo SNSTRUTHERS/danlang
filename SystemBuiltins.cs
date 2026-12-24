@@ -29,9 +29,10 @@ public partial class Builtins
     public static LVal SysErr(string code, string? name = null) =>
         LVal.Err((name != null ? name + ": " : "") + SysErrors[code], code);
 
-    // An argument a system built-in can't take: its own message, the code :inval (not .NET's "x: invalid argument")
+    // An argument a system built-in can't take: its own message, the code :inval, or another (not .NET's "x: invalid argument")
     public class LArgException : ArgumentException {
-        public LArgException(string message) : base(message) {}
+        public readonly string Code;
+        public LArgException(string message, string code = "inval") : base(message) => Code = code;
     }
 
     // A .NET exception as the Hydra's error
@@ -43,7 +44,7 @@ public partial class Builtins
         IOException io when io.HResult == unchecked((int)0x80070050) || io.HResult == unchecked((int)0x800700B7) => SysErr("exist", name),
         IOException io when io.HResult == unchecked((int)0x80070091) => SysErr("notempty", name),
         IOException => SysErr("io", name),
-        LArgException a => LVal.Err(a.Message, "inval"),
+        LArgException a => LVal.Err(a.Message, a.Code),
         ArgumentException => SysErr("inval", name),
         _ => LVal.Err(FromHost(ex.Message))
     };

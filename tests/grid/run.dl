@@ -1,4 +1,5 @@
-; run.dl - the grid's tests (new-scope, freeze and thaw, and lib/idml.dl, ninep.dl, grid.dl, page.dl, looks.dl and layout.dl): danlang tests/grid/run.dl [NAME...]
+; run.dl - the grid's tests (new-scope, freeze and thaw; lib/idml.dl, ninep.dl, grid.dl, page.dl, looks.dl, layout.dl, textsurf.dl
+; and surf.dl; and surfaces, pictures, windows and video.dl): danlang tests/grid/run.dl [NAME...]
 ; Each file's checks in turn, as tests/regress/run.dl has them; with names, those files alone (so they can be run at
 ; the same time, a process each)
 (def {grid-dir} (do
@@ -9,7 +10,7 @@
 (load (+ grid-dir "../regress/harness.dl"))
 (def {server} NIL)      ; (a file's server's task, to stop it if the file stops)
 
-(each {f (or (tail args) {"scopes" "rest" "events" "idml" "ninep" "wire" "grid" "page" "looks" "layout" "pageevents" "textsurf" "talk" "demo" "hostile"})}
+(each {f (or (tail args) {"scopes" "rest" "events" "idml" "ninep" "wire" "grid" "page" "looks" "layout" "pageevents" "textsurf" "draw" "window" "surf" "talk" "demo" "hostile"})}
   (def {test-file} f)
   (try (load (+ grid-dir f ".dl"))
     (do

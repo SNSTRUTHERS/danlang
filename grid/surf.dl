@@ -1,0 +1,5 @@
+; surf.dl - the grid's graphical browser, in a window: danlang grid/surf.dl [SURF]
+;   ? has its keys.  Its reader's own looks and code are looks.idml and surfer.dl in $GRID, or .grid in the home folder
+;   (lib/textsurf.dl has the events that code can ask for, and lib/surf.dl one more, the mouse's)
+(use "surf")
+(surf (tail args))

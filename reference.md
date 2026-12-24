@@ -519,6 +519,64 @@ A connection is a stream, read and written as a file is (`read-line`, `read-byte
 | `(accept listener [secs])` | The next connection to it; NIL if none comes within `secs` (without it, as long as it takes) |
 | `(ready streams [secs])` | Those in a list of connections and listeners that have something to read (or have ended), or to accept, waited for up to `secs` (0); NIL if none has |
 
+### Drawing and pictures
+
+A surface is a rectangle of pixels to draw on, at most 32,767 on a side.  It's shared and changed in place, as a buffer is.  A colour is
+`{red green blue}`, 0-255 each, `"#rrggbb"`, or a terminal's, 0-255.  A place is `x` from the left and `y` from the top, from 0; what's
+outside the surface isn't drawn, and isn't an error.  Those that draw use the surface's pen, but for those given colours.
+
+| Built-in | Value |
+| --- | --- |
+| `(surface w h [colour])` | One, all of it black, or that colour |
+| `(surface-size s)`, `(surface-pixel s x y)` | `{width height}`; a pixel's `{red green blue}`, or NIL outside it |
+| `(surface-bytes s)` | A buffer: its pixels in rows from the top, 3 bytes each |
+| `(surface-pen s [colour])` | Its pen (white to start with), changed if there's a colour: the one it had |
+| `(surface-clip s [x y w h])` | The rectangle that can be drawn in (all of it to start with), changed if one's given: the one it had |
+| `(surface-clear s [colour])` | NIL: all of it that colour (black) |
+| `(surface-plot s x y)`, `(surface-line s x0 y0 x1 y1)` | NIL: a pixel; a line, both its ends too |
+| `(surface-box s x0 y0 x1 y1)`, `(surface-bar s x0 y0 x1 y1)` | NIL: a rectangle by two corners, its edge or filled |
+| `(surface-circle s x y r)`, `(surface-disc s x y r)` | NIL: a circle by its centre, its edge or filled |
+| `(surface-text s x y text [scale])` | NIL: text, 8 by 8 pixels a letter, times `scale` |
+| `(surface-cells s x y w h text attributes ink paper)` | NIL: text in cells of `w` by `h` pixels, a letter each, stretched to fit (8 by 16 is its own size), with a layout's attributes (`:bold`, `:dim`, `:italic`, `:underline`, `:reverse`, `:strike`, `:hidden`) |
+| `(surface-edge s x y w h sides [two])` | NIL: in a cell, lines from its middle to its sides: `sides` is a sum of 1 up, 2 right, 4 down and 8 left; `two` T: double |
+| `(surface-draw s other x y [w h])` | NIL: another surface drawn there, `w` by `h` if they're given |
+| `(surface-png s)` | A buffer: it as a PNG file |
+| `(picture bytes [colour])` | A surface: a picture file's (a buffer, or a list of bytes), what's transparent in it over the colour (black) |
+
+`picture` reads BMX (the Hydra's: 1, 2, 4 and 8 bits a pixel, not compressed) and PNG.  One that's cut short, wrong, or over 2^25 pixels is the
+error `:inval`.  Text is Latin-1's letters and the line-drawing ones of the Hydra's font.
+
+### Windows
+
+| Built-in | Value |
+| --- | --- |
+| `(window w h title)` | A window opened, `w` by `h` pixels; the error `:nosys` if there can't be one here |
+| `(window-size win)` | `{width height}`, as its reader has made it |
+| `(window-show win s)` | NIL: a surface shown, its top left the window's |
+| `(window-event win [secs])` | What's happened in it, the oldest first, waited for up to `secs` (0); NIL if nothing has |
+| `(window-close win)` | NIL: closed (nothing if it is); the others are the error `:badf` then |
+
+| Event | Is |
+| --- | --- |
+| `{:key k}` | A key that types nothing, as `key` has it: `:up`, `:f1` ..., or a control character (Enter, Tab, Esc, Backspace, Ctrl and a letter) |
+| `{:text s}` | Something typed (UTF-8's bytes) |
+| `{:mouse x y}` | The mouse moved there |
+| `{:press x y n}`, `{:release x y n}` | A button: 1 left, 2 middle, 4 right |
+| `{:wheel x y n}` | The wheel, `n` turns: more than 0 away from its reader |
+| `{:size w h}` | Its size is another (what's shown is as it was, till more is) |
+| `{:close}` | Its reader wants it closed: the program does that, or doesn't |
+
+Ctrl-C in a window is a key, `(code-char 3)`; at the console it's what it always is.  All windows close when the program ends, however it does.
+
+On a screen with small pixels a window is shown larger, by a whole number: the screen's scale, rounded, or less if it wouldn't fit.
+`$DANLANG_WINDOW_SCALE` (1 to 16) says otherwise.  Sizes and places are always in the surface's pixels.
+
+Windows are SDL 3's, loaded when a program opens its first.  They've been tried on Windows only: the libraries for Linux and macOS are there, but
+nobody has run them yet.  While its reader drags or resizes a window, Windows may keep the program waiting.
+
+For tests, `$DANLANG_WINDOW` `none` makes windows that aren't there; or `$SDL_VIDEO_DRIVER` `dummy` has SDL do so.  `(window-feed win event)`
+makes an event happen, and `(window-frame win)` is a surface, what's in the window (NIL before anything's shown).
+
 ## 5. The library
 
 `lib/globals.dl` (on the Hydra `/lib/hylang/globals.hl`) is loaded first.  Besides the library's built-ins:
@@ -557,8 +615,11 @@ A connection is a stream, read and written as a file is (`read-line`, `read-byte
 
 `lib/dice.dl`: dice for games.  `lib/screen.dl`: the terminal's screen (`cls`, `at`, `color` ...).
 
+`lib/video.dl`: drawing with the words of hylang's video library.  `(draw-on s)` says on which surface; then `(pen colour)`, `(plot x y)`,
+`(line x0 y0 x1 y1)`, `(box x0 y0 x1 y1)`, `(bar x0 y0 x1 y1)`, `(circle x y r)`, `(disc x y r)`, `(text x y s)` and `(clear)`.
+
 The libraries below are loaded by `use`: `(use "events")`.  Each loads those it's made with.  The grid's (`idml`,
-`looks`, `ninep`, `grid`, `page`, `layout`, `ansi`, `textsurf`, `talk`) are a prototype, and may change.
+`looks`, `ninep`, `grid`, `page`, `layout`, `ansi`, `textsurf`, `surf`, `talk`) are a prototype, and may change.
 
 ### Events: `lib/events.dl`
 
@@ -804,6 +865,11 @@ A row is a list of runs, `{column text style id}`: `id` is that of what's acted 
 `:press`.  `:places` is a hash of the row each id is at.  The page's `:visited` (a list of whole SURFs, strings) and
 `:plain` (T: no colours) are the program's to set, for looks' `when`.
 
+A program that shows pictures sets the page's `:pictures`, a function given an `~img` and the columns there's room for.  Its value is
+`{columns rows it}`, a picture of that size (`it`: the program's own); `:press`, its content, which can be chosen (the kind `:picture`); or NIL,
+its content alone.  The layout then has `:pictures`, `{id row column columns rows it acts-on}` each, and a run has one item more: the id
+of the innermost element there with one of its own, or `""`.
+
 ### A terminal's text: `lib/ansi.dl`
 
 | Name | Is |
@@ -838,6 +904,25 @@ ask for what the browser does, `(on :surfer event f)`, `f` given `:surfer` and t
 So `(on :surfer :open (fn {source what} {not (contains? (snd what) "elsewhere")}))` keeps a host's pages out.  The browser is
 `surfer`, for `(surfer-go surfer surf)`, `(surfer-key surfer key)` and `(surfer-screen surfer)` (its lines).
 
+### The graphical browser: `lib/surf.dl`
+
+`danlang grid/surf.dl grid!localhost/` runs it: the text browser, in a window, with its keys, its reader's files and its events, and
+with pictures, edges drawn as lines, and the mouse.  `m` makes the letters twice as large, or as they were.  The left button acts on
+what's under it, the wheel goes through the page, and a page's `:over` and `:out` come from the mouse.  Ctrl-C or closing the window
+ends it.
+
+An `~img`'s `surf` is fetched once the page is shown, 32 a page at most, and the page's code told, `:loaded` or `:failed` (its data the
+reason).  Only pictures from the page's own host are: another's is shown as its content till its reader chooses it, since asking for it
+tells that host who's reading.  Nothing on a page can draw on the browser's own two rows.
+
+One event more than the text browser's:
+
+| Event | Data | Done without |
+| --- | --- | --- |
+| `:mouse` | `{column row buttons}`, a cell from 0 (row 0 the browser's), and a sum: 1 left, 2 middle, 4 right, 8 the wheel up, 16 down | What the mouse does |
+
+`(new-surf window)` makes a browser, for `(surf-draw b)` and the text browser's functions.
+
 ### Conversations: `lib/talk.dl`
 
 `(grid-talk code key [names])` is an answer for `grid-site`'s `:answers`: a conversation with a reader over several
@@ -862,8 +947,8 @@ two pages, if its key is kept.  It isn't hidden: a reader who looks can read wha
 
 ### Programs
 
-`grid/textsurf.dl` is a text browser, `danlang grid/textsurf.dl grid!localhost/`; `grid/serve.dl` serves a demonstration site
-to it, `grid/site/`.
+`grid/textsurf.dl` is a text browser, `danlang grid/textsurf.dl grid!localhost/`, and `grid/surf.dl` a graphical one; `grid/serve.dl` serves
+a demonstration site to them, `grid/site/`.
 
 ## 6. The two implementations
 
@@ -882,4 +967,5 @@ to it, `grid/site/`.
 | `key`, `key?` with input that isn't a console | Its next byte (NIL at its end); whether it's ended | As the console's |
 | `clock` | To the millisecond | To the tick (5 ms) |
 | Continuations, `freeze` and `thaw`, `seal`, closed scopes, the network, and the libraries from `events` to `talk` | Yes | Not yet |
+| Surfaces, `picture` and windows | Yes | Its video library's words, on the screen |
 | Calls nested in a `prompt` | 300,000 steps waiting, one or more a call (`:range` past them) | |

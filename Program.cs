@@ -6,7 +6,8 @@ public class Program {
 
     private const string Prompt = "danlang>";
 
-    // The interpreter runs on a thread of its own, with a stack big enough for LVal.MaxDepth calls nested
+    // The interpreter runs on a thread of its own, with a stack big enough for LVal.MaxDepth calls nested; this one does what's
+    // to be done on a process's first (Windows.cs: MainThread)
     private const int StackSize = 512 * 1024 * 1024;
 
     public static int Main(string[] args) {
@@ -17,9 +18,7 @@ public class Program {
         };
         ConsoleBytes();
         var code = 0;
-        var t = new Thread(() => code = Run(args), StackSize);
-        t.Start();
-        t.Join();
+        MainThread.Serve(() => code = Run(args), StackSize);
         return code;
     }
 

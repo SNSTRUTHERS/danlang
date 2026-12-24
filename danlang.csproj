@@ -11,7 +11,24 @@
          so a program starts sooner (the runtime installed: not one of its own) -->
     <PublishReadyToRun>true</PublishReadyToRun>
     <SelfContained>false</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- a window (WindowsSdl.cs): SDL 3 and its bindings, MIT and zlib licences -->
+    <PackageReference Include="ppy.SDL3-CS" Version="2026.1217.0" />
+  </ItemGroup>
+  <!-- (SDL for phones left out) -->
+  <Target Name="NoPhones" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)" Condition="$([System.String]::new('%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)').StartsWith('android')) Or '%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' == 'ios'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <!-- the letters drawn on a surface (Drawing.cs) -->
+    <EmbeddedResource Include="lib/font.fnt" LogicalName="font.fnt" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- the interpreter's code optimized as soon as it's called often, not after a tenth of a second with no new code

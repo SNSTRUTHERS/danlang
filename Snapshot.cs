@@ -387,11 +387,12 @@ public partial class Builtins {
 
     // ---- Text sealed with a key, so that it's known again: (new-key) makes one, (seal text key) gives the text with its
     // seal before it, and (unseal sealed key) the text, or an error, if any of it was changed or it's another key's.
-    // Anyone can read it, and send it again
+    // Anyone can read it, and send it again.  The seal is HMAC-SHA256's, of the text and the key as UTF-8: hylang's is the
+    // same
     private static LVal NewKey(LEnv e, LVal a) => LVal.Str(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
     private const int SealLength = 64;
     private static string SealOf(string text, string key) =>
-        Convert.ToHexString(HMACSHA256.HashData(Encoding.Unicode.GetBytes(key), Encoding.Unicode.GetBytes(text)));
+        Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(text)));
     private static LVal Seal(LEnv e, LVal a) {
         if (!a[0].IsStr || !a[1].IsStr) return LVal.Err("'seal' expects a text and a key");
         if (a[1].StrVal.Length < 16) return LVal.Err("'seal': its key is too short (new-key makes one)", "inval");

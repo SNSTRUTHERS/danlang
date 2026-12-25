@@ -55,10 +55,17 @@ public partial class Builtins
         ["shl"] = (2, 2), ["shr"] = (2, 2), ["bit?"] = (2, 2), ["hex"] = (1, 2), ["bin"] = (1, 2), ["lo"] = (1, 1),
         ["hi"] = (1, 1), ["word"] = (2, 2), ["bytes"] = (1, 1), ["from-bytes"] = (1, 1), ["read-bytes"] = (2, 2),
         ["write-bytes"] = (2, 4), ["platform"] = (0, 0), ["hydra?"] = (0, 0), ["clock"] = (0, 0), ["key"] = (0, 0),
-        ["key?"] = (0, 0), ["on-note"] = (1, 1),
+        ["key?"] = (0, 0), ["screen-size"] = (0, 0), ["on-note"] = (1, 1),
         // (Buffers: BufferBuiltins.cs)
         ["buffer"] = (1, 2), ["buffer?"] = (1, 1), ["buffer-get"] = (2, 2), ["buffer-put"] = (3, 3), ["buffer-fill"] = (2, 4),
         ["buffer-copy"] = (3, 5), ["buffer-cmp"] = (3, 5), ["read-buffer"] = (2, 4),
+        // (Drawing: DrawingBuiltins.cs)
+        ["surface"] = (2, 3), ["surface-size"] = (1, 1), ["surface-pixel"] = (3, 3), ["surface-bytes"] = (1, 1), ["surface-pen"] = (1, 2),
+        ["surface-clip"] = (1, 5), ["surface-clear"] = (1, 2), ["surface-plot"] = (3, 3), ["surface-line"] = (5, 5), ["surface-box"] = (5, 5),
+        ["surface-bar"] = (5, 5), ["surface-circle"] = (4, 4), ["surface-disc"] = (4, 4), ["surface-text"] = (4, 5), ["surface-cells"] = (9, 9),
+        ["surface-edge"] = (6, 7), ["surface-draw"] = (4, 6), ["surface-png"] = (1, 1), ["picture"] = (1, 2),
+        ["window"] = (3, 3), ["window-size"] = (1, 1), ["window-show"] = (2, 2), ["window-event"] = (1, 2), ["window-close"] = (1, 1),
+        ["window-feed"] = (2, 2), ["window-frame"] = (1, 1),
         // (The library's: LibraryBuiltins.cs)
         ["not"] = (1, 1), ["=="] = (2, 2), [">="] = (2, 2), ["<="] = (2, 2), ["neg?"] = (1, 1), ["pos?"] = (1, 1),
         ["zero?"] = (1, 1), ["one?"] = (1, 1), ["1+"] = (1, 1), ["1-"] = (1, 1), ["abs"] = (1, 1), ["cons"] = (2, 2),
@@ -1301,6 +1308,7 @@ public partial class Builtins
             LVal.LE.HASH   => "hash",
             LVal.LE.STREAM => "stream",
             LVal.LE.BUFFER => "buffer",
+            LVal.LE.THING  => v.ThingValue!.Kind,
             LVal.LE.EXIT   => "exit",
             _              => "unknown"
         });
@@ -1886,6 +1894,9 @@ public partial class Builtins
 
         // buffers (BufferBuiltins.cs)
         AddBufferBuiltins(e);
+
+        // drawing, pictures and windows (DrawingBuiltins.cs)
+        AddDrawingBuiltins(e);
 
         // the most used ones' fast ways, and the special forms the compiled code runs itself (FastBuiltins.cs)
         AddFastWays(e);

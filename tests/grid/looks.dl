@@ -1,0 +1,95 @@
+; looks.dl - how a page's elements are shown: lib/looks.dl (docs/design/idml.md's part 3, in the Hydra-16's repository)
+(use "looks")
+
+(fun {from text} {do =(s (new-looks)) (looks-add s (idml-read text)) s})
+(fun {of text name prop} {looks-get (from text) name prop})
+
+; ---- The first looks
+(def {s} (new-looks))
+(check (looks-get s :b :text) "bold")
+(check (looks-get s :h1 :rule) "=")
+(check (looks-get s :steps :space) "1")               ; (like: list)
+(check (looks-get s :steps :marks) "number")
+(check (looks-get s :list :marks) "* ")
+(check (looks-get s :head :kind) "block")
+(check (looks-get s :nosuch :text) NIL)
+(check (looks-get s :span :text) NIL)
+
+; ---- Which look an element has: its name's, like another's, the last one whole
+(check (of "~look(name: warning, like: quote, text: bold)" :warning :edge) "bar quiet")
+(check (of "~look(name: warning, like: quote, text: bold)" :warning :text) "bold")
+(check (of "~look(name: b, ink: red)" :b :text) NIL)
+(check (of "~look(name: b, ink: red)" :b :ink) "red")
+(check (of "~look(name: h1, like: h1, ink: red)" :h1 :rule) "=")
+(check (of "~look(name: h1, like: h1, ink: red)" :h1 :ink) "red")
+(check (of "~look(name: a, like: b)~look(name: b, ink: red)" :a :text) "bold")      ; (b as it was then)
+(check (of "~look(name: a, like: nosuch, ink: red)" :a :ink) "red")
+(check (of "~look(name: Warning, Ink: RED)" :warning :ink) "RED")
+(def {s2} (from "~look(name: b, ink: red)"))
+(check (looks-get (new-looks) :b :text) "bold")       ; (one set's no other's)
+
+; ---- What isn't a property, or a value of one, is passed over
+(each {bad {"text: loud" "kind: sideways" "space: x" "space: 1 2 3" "space: -1" "pad: 1.5" "edge: thick" "rule: ab" "width: 0" "width: 2/0" "width: -3"
+    "align: justify" "lines: long" "flow: over" "share: 1 x" "share: 0 1" "columns: 0" "gap: -1" "size: 12" "ink: a b" "ink: #12" "ink: 256"}}
+  =(prop (to-atom (fst (str-split bad ":"))))
+  (check (of (str-join ["~look(name: x, " bad ")"]) :x prop) NIL))
+(each {good {"text: bold underline" "text: plain" "kind: none" "space: 1" "space: 1 0" "pad: 0 2" "edge: line" "edge: bar alarm" "edge: double #102030" "rule: =" "width: 40" "width: 1/2"
+    "align: centre" "lines: kept" "flow: across" "share: 2 1" "columns: 3" "gap: 0" "ink: bright-red" "paper: 200" "ink: #a0b0c0" "ink: leaf" "marks: number"}}
+  =(at (index-of good ":"))
+  =({prop value} (to-atom (substring good 0 at)) (str-trim (substring good (1+ at))))
+  (check (of (str-join ["~look(name: x, " good ")"]) :x prop) value))
+
+; ---- When
+(def {s} (from "~look(name: c, flow: across, gap: 3)~look(name: c, when: narrow, flow: down)~look(name: c, when: pressed, gap: 1)"))
+(check (looks-get s :c :flow) "across")
+(check (hash-get (looks-of s :c {}) :flow) :across)
+(check (hash-get (looks-of s :c {:narrow}) :flow) :down)
+(check (hash-get (looks-of s :c {:narrow}) :gap) 3)
+(check (hash-get (looks-of s :c {:narrow :pressed}) :gap) 1)
+(check (looks-when? s :c :pressed) T)
+(check (looks-when? s :b :pressed) NIL)
+(check (looks-when? (from "~look(name: c, when: pressed, gap: 1)~look(name: c, gap: 2)") :c :pressed) NIL)     ; (a new look ends them)
+(def {s} (from "~look(name: c, when: pressed, ink: red)~look(name: c, when: narrow, ink: blue)"))
+(check (hash-get (looks-of s :c {:narrow :pressed}) :ink) "red")                       ; (their own order, not the page's)
+(check (looks-when? (from "~look(name: c, when: raining, ink: red)") :c :raining) NIL)
+
+; ---- Changed by a page's code
+(def {s} (new-looks))
+(looks-set s :b :ink "red")
+(check [(looks-get s :b :text) (looks-get s :b :ink)] {"bold" "red"})
+(looks-set s :new :text "italic")
+(check (looks-get s :new :text) "italic")
+(looks-set s :b :ink NIL)
+(check (looks-get s :b :ink) NIL)
+(check-error (looks-set s :b :size "12") "A look has no property size")
+(check-error (looks-set s :b :text "loud") "'loud' isn't a value of a look's text")
+
+; ---- Colours
+(def {s} (from "~palette(accent: bright-cyan, leaf: \"#2e8b57\", red: blue, twice: leaf, loop: pool, pool: loop)"))
+(check (looks-colour s "red") 1)                      ; (an ANSI name isn't a palette's to change)
+(check (looks-colour s "bright-white") 15)
+(check (looks-colour s "default") NIL)
+(check (looks-colour s "accent") 14)
+(check (looks-colour s "alarm") 9)
+(check (looks-colour s "leaf") {46 139 87})
+(check (looks-colour s "twice") {46 139 87})
+(check (looks-colour s "loop") NIL)
+(check (looks-colour s "nosuch") NIL)
+(check (looks-colour s "200") 200)
+(check (looks-colour (from "~look(name: x, ink: alarm)~palette(alarm: green)") "alarm") 2)
+(check (colour-near NIL 16) NIL)
+(check (colour-near 9 16) 9)
+(check (colour-near {255 0 0} 16) 9)
+(check (colour-near {10 5 0} 16) 0)
+(check (colour-near 196 16) 9)
+(check (colour-near 255 16) 7)
+(check (colour-near {255 0 0} 256) 196)
+(check (colour-near {8 8 8} 256) 232)
+(check (colour-near 200 256) 200)
+
+; ---- Those a document has: in its metadata, and those it asks for
+(def {d} (idml-read "~idml{~metadata{~look(name: x, ink: red)~looks(surf: house.idml)~looks(surf: b.idml)}~document{~look(name: x, ink: blue)~p{~looks(surf: no.idml)}}}"))
+(check (looks-wanted d) {"house.idml" "b.idml"})
+(def {s} (new-looks))
+(looks-add s (looks-in d))
+(check (looks-get s :x :ink) "red")

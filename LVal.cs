@@ -23,7 +23,7 @@ public struct TailStep {
 }
 
 public partial class LVal {
-    public enum LE { ERR, T, NUM, ATOM, SYM, CHAR, STR, FUN, SEXPR, QEXPR, HASH, STREAM, COMMENT, EXIT, TAIL, BUFFER };
+    public enum LE { ERR, T, NUM, ATOM, SYM, CHAR, STR, FUN, SEXPR, QEXPR, HASH, STREAM, COMMENT, EXIT, TAIL, BUFFER, THING };
 
     // (A value is small: what every kind has, and one reference to what the rarer kinds have, _x)
     public LE ValType;
@@ -55,6 +55,7 @@ public partial class LVal {
     public LHash? HashValue { get => _x as LHash; set => _x = value; }
     public LStream? StreamValue { get => _x as LStream; set => _x = value; }
     public byte[]? BufferValue { get => _x as byte[]; set => _x = value; }    // a buffer's bytes (changed in place: shared)
+    public LThing? ThingValue { get => _x as LThing; set => _x = value; }        // what the host has: a surface, a window
     public Name SymName => _x as Name ?? (Name)(_x = Name.Of(Text));     // a symbol's name, interned
 
     // A function's own: a lambda's scope (the arguments given it so far), the scope it was made in (its calls' parent:
@@ -250,11 +251,12 @@ public partial class LVal {
     public bool IsHash => ValType == LE.HASH;
     public bool IsStream => ValType == LE.STREAM;
     public bool IsBuffer => ValType == LE.BUFFER;
+    public bool IsThing => ValType == LE.THING;
     public bool IsComment => ValType == LE.COMMENT;
 
     //  Hashes
     public LVal Copy() {
-        if (IsHash || IsStream || IsBuffer) return this;
+        if (IsHash || IsStream || IsBuffer || IsThing) return this;
         LVal x = new LVal();
         x.ValType = ValType;
         switch (ValType) {
@@ -626,6 +628,9 @@ public partial class LVal {
     // A buffer: bytes, changed in place (so, as a hash is, it's shared, not copied)
     public static LVal Buffer(byte[] bytes) => new LVal { ValType = LE.BUFFER, BufferValue = bytes };
 
+    // What the host has (DrawingBuiltins.cs): shared too
+    public static LVal Thing(LThing it) => new LVal { ValType = LE.THING, ThingValue = it };
+
     // Helper methods
     public LVal Add(LVal x) {
         Mutable();
@@ -755,6 +760,7 @@ public partial class LVal {
             case LE.HASH:  s.Append("<hash>"); HashValue!.ToQexpr().Show(s); break;
             case LE.STREAM: s.Append("<stream>"); break;
             case LE.BUFFER: s.Append("<buffer>{").AppendJoin(' ', BufferValue!).Append('}'); break;
+            case LE.THING: s.Append(ThingValue); break;
             case LE.EXIT:  s.Append("exit"); break;
             case LE.SEXPR: ShowExpr(s, '(', ')'); break;
             case LE.QEXPR: ShowExpr(s, '{', '}'); break;
@@ -817,6 +823,7 @@ public partial class LVal {
             case LE.CHAR:
             case LE.STR: return (StrVal == y.StrVal);
             case LE.STREAM: return ReferenceEquals(StreamValue, y.StreamValue);
+            case LE.THING: return ReferenceEquals(ThingValue, y.ThingValue);
             case LE.FUN: 
                 if (BuiltinVal != null || y.BuiltinVal != null) {
                     if (BuiltinVal != y.BuiltinVal) return false;
@@ -884,6 +891,7 @@ public partial class LVal {
             LE.HASH => "Hash",
             LE.STREAM => "Stream",
             LE.BUFFER => "Buffer",
+            LE.THING => "Thing",
             LE.SEXPR => "S-Expression",
             LE.QEXPR => "Q-Expression",
             LE.T => "T",
@@ -1264,7 +1272,7 @@ public partial class LVal {
     public int CompareTo(LVal v) {
         int Rank(LVal x) => x.ValType switch {
             LE.NUM => 0, LE.CHAR => 1, LE.STR => 2, LE.ATOM => 3, LE.SYM => 4, LE.QEXPR => 5, LE.SEXPR => 6,
-            LE.T => 7, LE.FUN => 8, LE.HASH => 9, LE.BUFFER => 10, LE.STREAM => 11, LE.ERR => 12, _ => 13
+            LE.T => 7, LE.FUN => 8, LE.HASH => 9, LE.BUFFER => 10, LE.STREAM => 11, LE.ERR => 12, LE.THING => 13, _ => 14
         };
         var kind = Rank(this).CompareTo(Rank(v));
         if (kind != 0) return Math.Sign(kind);
@@ -1296,6 +1304,10 @@ public partial class LVal {
                 if (ReferenceEquals(StreamValue, v.StreamValue)) return 0;
                 return Math.Sign(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(StreamValue)
                     .CompareTo(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v.StreamValue)));
+            case LE.THING:
+                if (Equals(v)) return 0;
+                return Math.Sign(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(ThingValue)
+                    .CompareTo(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v.ThingValue)));
             case LE.FUN:
                 if (Equals(v)) return 0;
                 if (BuiltinVal != null && v.BuiltinVal != null && BuiltinName != v.BuiltinName)

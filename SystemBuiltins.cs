@@ -29,9 +29,10 @@ public partial class Builtins
     public static LVal SysErr(string code, string? name = null) =>
         LVal.Err((name != null ? name + ": " : "") + SysErrors[code], code);
 
-    // An argument a system built-in can't take: its own message, the code :inval (not .NET's "x: invalid argument")
+    // An argument a system built-in can't take: its own message, the code :inval, or another (not .NET's "x: invalid argument")
     public class LArgException : ArgumentException {
-        public LArgException(string message) : base(message) {}
+        public readonly string Code;
+        public LArgException(string message, string code = "inval") : base(message) => Code = code;
     }
 
     // A .NET exception as the Hydra's error
@@ -43,7 +44,7 @@ public partial class Builtins
         IOException io when io.HResult == unchecked((int)0x80070050) || io.HResult == unchecked((int)0x800700B7) => SysErr("exist", name),
         IOException io when io.HResult == unchecked((int)0x80070091) => SysErr("notempty", name),
         IOException => SysErr("io", name),
-        LArgException a => LVal.Err(a.Message, "inval"),
+        LArgException a => LVal.Err(a.Message, a.Code),
         ArgumentException => SysErr("inval", name),
         _ => LVal.Err(FromHost(ex.Message))
     };
@@ -322,6 +323,7 @@ public partial class Builtins
             return LVal.Char('\x1B');
         }
         var atom = k.Key switch {
+            ConsoleKey.Tab when (k.Modifiers & ConsoleModifiers.Shift) != 0 => "backtab",
             ConsoleKey.UpArrow => "up", ConsoleKey.DownArrow => "down", ConsoleKey.LeftArrow => "left",
             ConsoleKey.RightArrow => "right", ConsoleKey.Home => "home", ConsoleKey.End => "end", ConsoleKey.Insert => "ins",
             ConsoleKey.Delete => "del", ConsoleKey.PageUp => "pgup", ConsoleKey.PageDown => "pgdn",
@@ -336,6 +338,7 @@ public partial class Builtins
 
     // A terminal's key from the sequence it sends (its modifiers, ESC [ 1 ; m A or ESC [ n ; m ~, dropped): its name
     private static string? KeyOfSequence(string seq) {
+        if (seq == "\x1B[Z") return "backtab";
         var m = System.Text.RegularExpressions.Regex.Match(seq, @"^\x1B(?:\[(?:1;\d+)?([A-DFH])|\[(\d+)(?:;\d+)?~|O([A-DFHP-S]))$");
         if (!m.Success) return null;
         var letter = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[3].Value;
@@ -581,6 +584,13 @@ public partial class Builtins
                 return LVal.Bool(Console.KeyAvailable);
             }
             return LVal.Bool(Console.In.Peek() >= 0);
+        });
+
+        // The console's size in characters, {columns lines}; NIL: the output isn't one
+        AddBuiltin(e, "screen-size", (e, a) => {
+            if (Console.IsOutputRedirected) return LVal.NIL();
+            try { return LVal.Qexpr([LVal.Number(Console.WindowWidth), LVal.Number(Console.WindowHeight)]); }
+            catch (Exception) { return LVal.NIL(); }
         });
 
         // ---- where it's running

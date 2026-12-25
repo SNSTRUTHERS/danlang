@@ -1,0 +1,11 @@
+; textsurf.dl - the grid's text browser: danlang grid/textsurf.dl [SURF] [- [FILE]]
+;   ? has its keys.  With -, its commands are the file's lines, or the standard input's:
+;     N              follow link N, press button N, or tick box N
+;     N text         put text in input N
+;     b  r  g SURF   back, the page again, another page
+;     t  l           the page as it was sent; its looks off, or on
+;     q              the end
+;   Its reader's own looks and code are looks.idml and surfer.dl in $GRID, or .grid in the home folder (lib/textsurf.dl
+;   has the events that code can ask for)
+(use "textsurf")
+(textsurf (tail args))

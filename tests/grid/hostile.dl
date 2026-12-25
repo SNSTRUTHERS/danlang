@@ -1,5 +1,5 @@
 ; hostile.dl - pages that mean harm, or do it: what they can't get at, take up, or hold up
-(use "page")
+(use "layout")
 
 (def {gone} NIL)
 (fun {made code body} {page-open #([[:surf (surf-parse "grid!localhost:1/x.idml")] [:type "text/idml"]

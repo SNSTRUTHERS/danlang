@@ -4,11 +4,17 @@
 ;   (page-act page id event [data])     its reader did something: (page-act p :go :press), :follow a link, :change an
 ;                               input's value to data
 ;   (page-run page secs)        what's to happen in it, till nothing more can or so long's gone
-;   (page-text page width)      {text controls}: it as lines for a terminal, and what a reader can act on, those numbered
-;                               in the text: {kind id} each, the kind :link, :text, :check or :button
 ;   (page-value page id), (page-set page id value)
+;   (page-choose page id), (page-over page id)    what its reader's keys act on now, and what the mouse is over; NIL: nothing
+;   (page-size page columns lines), (page-scroll page first lines)    how it's shown
+;   (page-key page key)         a key the program has no use for: T if the page's code wants it
+;   (page-leave page surf), (page-return page)    it's left (surf, a text, where to, or NIL), and come back to
+;   (page-stop page)            the document it's going to isn't wanted any more
+;   (page-looks page items)     its reader's own looks, as idml-read has them, over all of the page's
+; A program that shows pictures gives the document a :pictures, as layout.dl has it: each ~img has an id then.
+; (page-text and layout, what it looks like, are lib/layout.dl's)
 ; A page is a hash: :surf, :title, :text (its document as it was sent), :items (its document as it is now), :alerts (what it has said to its reader, in order),
-; :asking (how many requests are out), :changed (T once it isn't as it was last shown: page-text makes it NIL) and :go, the document to go to, if there's one
+; :asking (how many requests are out), :changed (T once it isn't as it was last shown: page-text makes it NIL), :looks (looks.dl's set), :chosen and :pressed (ids), :no-looks (T: the first looks alone, from the next page-looks on) and :go, the document to go to, if there's one
 ;
 ; A page's elements are known by their ids, atoms: ~span(id: greeting){} is :greeting (an input with no id is its name).
 ; An input is ~input(type: text|hidden|check|button, name: n, value: v){label}; a button with action: submit submits its
@@ -20,7 +26,9 @@
 ;   (on id event f) (off id event)      f called, (f id data), when the element's event comes, instead of what's done
 ;                               without (f's value T: that too): :press a button, :submit a form (data the hash of its
 ;                               inputs), :change an input (data its new value), :follow a link (data its surf), and
-;                               (on :page :load f)
+;                               (on :page :load f).  The rest are in reference.md
+;   (signal id event data)      it happens, to its handlers alone
+;   (look name property), (set-look name property v)
 ;   (value id) (set-value id v)         an input's value, a form's (a hash), another element's text; and a new one: a text,
 ;                               a number, or a list of texts and elements, as idml-read has them: {{:b NIL "so"}}
 ;   (attr id name) (set-attr id name v)
@@ -35,6 +43,7 @@
 ; held up meanwhile, as each run is a prompt's and these pause it.  An error no code catches is an alert
 (use "events")
 (use "grid")
+(use "looks")
 
 ; What of the language a page's code has: what works on values, and nothing that reaches anything else, or changes how the
 ; program that shows it works
@@ -75,12 +84,54 @@
     {T (error (format "{}: it's {}, which can't be shown" at type) :inval)}))
   =(titles (idml-find items :title))
   =(page #([[:surf surf] [:text text] [:title (if titles (str-trim (idml-text (fst titles))) at)] [:events (new-events)] [:last 0]
-    {:alerts NIL} {:go NIL} {:asked 0} {:stopped NIL} {:wanted NIL} {:asking 0}]))
-  (page.show page (page.known page items))
+    {:alerts NIL} {:go NIL} {:chosen NIL} {:over NIL} {:pressed NIL} {:sheets NIL} {:restyled NIL} [:reader (hash-get document :reader)] [:hook (hash-get document :hook)] [:pictures (hash-get document :pictures)] {:size NIL} {:asked 0} {:stopped NIL} {:wanted NIL} {:asking 0}]))
+  (hash-put page [:looks (new-looks)] [:own (looks-in items)] [:items items])
+  (page.restyle page)
+  (page.sheets page (take page.most-sheets (looks-wanted items)))
   (hash-put (page :events) [:failed (fn {source e} {page.failed page (e :message) (e :code)})])
   =(code (map idml-text (idml-find (idml-find items :metadata) :code)))
-  (if code (page.begin page code))
+  (page.hook page :opened page (fn {} {if code (page.begin page code)}))
   page})
+
+; ---- Its looks: the first ones, those of other documents it asks for, its own, its code's changes, and its reader's
+
+(def {page.most-sheets} 8)
+(fun {page.restyle page} {do
+  =(s (new-looks))
+  (if (not (page :no-looks)) (do
+    (each {sheet (page :sheets)} (looks-add s sheet))
+    (looks-add s (page :own))
+    (each {c (page :restyled)} (looks-set s (fst c) (snd c) (thd c)))
+    (hash-put page [:looks s])
+    (page.hook page :looks page (fn {} {looks-add s (page :reader)}))))
+  (hash-put page [:looks s])
+  (page.show page (page.known page (page :items)))})
+(fun {page-looks page items} {do (hash-put page [:reader items]) (page.restyle page)})
+(fun {page.set-look page name prop v} {do
+  (looks-set (page :looks) name prop v)               ; (an error, if it can't be)
+  =(others (filter (fn {c} {not (and (eq (fst c) name) (eq (snd c) prop))}) (page :restyled)))
+  ?((> (len others) page.most) (error "The page has changed too many looks" :range))
+  (hash-put page [:restyled (join others [[name prop v]])])
+  (page.restyle page)})
+; Each fetched, from the page's own host, and taken in its own place as it comes; one that doesn't is passed over
+(fun {page.sheets page wanted} {do
+  (hash-put page [:sheets (map (fn {w} {NIL}) wanted)])
+  (dotimes {i (len wanted)} (do
+    =({surf n} (try (page.surf page (nth i wanted)) NIL) i)
+    (if (and surf (page.own-host? page surf))
+      (page.request page :select surf "" (fn {got} {
+        if (and (nil? (tail got)) (hash? (fst got))) (do
+          =(items (try (looks-in (idml-read (hash-get (fst got) :text))) NIL))
+          (hash-put page [:sheets (join (take n (page :sheets)) [items] (drop (1+ n) (page :sheets)))])
+          (page.restyle page))})))))})
+(fun {page.own-host? page surf} {all? (fn {part} {eq (hash-get surf part) (hash-get (page :surf) part)}) {:protocol :host :port}})
+
+; What's done for a page that its program may want a say in: a document's :hook, (hook event data default), has the last word
+; on whether default, a function of nothing, is done
+(fun {page.hook page event data default} {do
+  =(hook (hash-get page :hook))
+  (if hook (hook event data default) (default))
+  NIL})
 
 ; The page's code begun: each ~code in turn, one's error no other's
 (fun {page.begin page codes} {do
@@ -90,12 +141,18 @@
   (each {r runs} (try (scope r) (page.failed page &err &code)))
   (events-signal (page :events) [:element :page] :load NIL NIL)})
 
-(fun {page.failed page message code} {do
+; An error of its code's: its :error handler's, if it has one and can go on, or said to its reader
+(fun {page.failed page message code} {
+  if (and (not (elem? code {:time :nomem})) (events.for (page :events) page.errors :error))
+    (events-signal (page :events) page.errors :error [message code] (fn {source e} {page.fault page message code}))
+    (page.fault page message code)})
+(def {page.errors} {:page :page})       ; (their source: not an element's, so nothing else is taken for one)
+(fun {page.fault page message code} {do
   (page.alert page message)
   (if (and (elem? code {:time :nomem}) (not (page :stopped))) (do
     (events-clear (page :events))
     (hash-put page {:stopped T})
-    (page.alert page "The page's code has been stopped")))
+    (page.hook page :stopped [page code] (fn {} {page.alert page "The page's code has been stopped"}))))
   NIL})
 (fun {page.alert page x} {
   if (< (len (page :alerts)) page.most) (do
@@ -104,16 +161,16 @@
 
 ; ---- The elements
 
-; Those a reader or code can act on are given an id, if they've none
+; Those a reader or code can act on (a look's when: pressed makes one so) are given an id, if they've none
 (fun {page.known page items} {
   map (fn {x} {cond
     {(string? x) x}
-    {(and (elem? (fst x) {:link :form :input}) (nil? (page.id x))) (do
+    {(and (or (elem? (fst x) {:link :form :input}) (and (eq (fst x) :img) (page :pictures)) (looks-when? (page :looks) (fst x) :pressed)) (nil? (page.id x))) (do
       (hash-put page [:last (1+ (page :last))])
       (join [(fst x) (join (snd x) [[:id (format "auto-{}" (page :last))]])] (page.known page (drop 2 x))))}
     {T (join [(fst x) (snd x)] (page.known page (drop 2 x)))}}) items
 })
-(fun {page.id x} {or (idml-attr x :id) (idml-attr x :name)})
+(fun {page.id x} {or (idml-attr x :id) (if (eq (fst x) :input) (idml-attr x :name) NIL)})     ; (a ~look's name is no id)
 (fun {page.show page items} {do (hash-put page [:items items] {:changed T}) NIL})
 
 ; An element by its id, an atom; an error, if there's none
@@ -167,17 +224,29 @@
 (fun {page.given page} {do
   =(ev (page :events))
   =(source (fn {id} {if (atom? id) [:element id] (error "'on' expects an element's id, an atom" :inval)}))
+  =(source-of (fn {id event} {if (and (eq id :page) (eq event :error)) page.errors (source id)}))
   =(room (fn {} {if (or (page :stopped) (> (+ (len (ev :handlers)) (len (ev :timers))) page.most)) (error "The page waits for too much" :range)}))
   [
-    [(fst {page.on}) (fn {id event f} {do (room) (events-on ev (source id) event (fn {s data} {f id data}))})]
-    [(fst {off}) (fn {id event} {events-off ev (source id) event NIL})]
+    [(fst {page.on}) (fn {id event f} {do
+      (room)
+      (events-on ev (source-of id event) event (if (eq event :error)
+        (fn {s data} {do                                  ; (an error in it is no event, and no error of the program's)
+          =(v (f id data))
+          (if (error? v) (do (page.fault page (error-message v) (error-code v)) NIL) v)})
+        (fn {s data} {f id data})))})]
+    [(fst {off}) (fn {id event} {events-off ev (source-of id event) event NIL})]
+    [(fst {signal}) (fn {id event data} {do
+      ?((not (atom? event)) (error "An event's name is an atom" :inval))
+      (events-signal ev (source-of id event) event data NIL)})]
+    [(fst {look}) (fn {name prop} {looks-get (page :looks) name prop})]
+    [(fst {set-look}) (fn {name prop v} {page.set-look page name prop v})]
     [(fst {page.timer}) (fn {secs again f} {do
       (room)
       (events.timer ev (if (num? secs) (max secs (if again 0.05 0.01)) secs) (if again (max again 0.05) NIL) (fn {} {f}))})]
     [(fst {cancel}) (fn {id} {events-cancel ev id})]
     [(fst {page.await}) (fn {wanted secs k} {do
       (room)
-      (events.wanted ev (map (fn {w} {[(source (fst w)) (snd w)]}) wanted) secs (fn {got} {k (if got (cons (snd (fst got)) (tail got)) NIL)}))})]
+      (events.wanted ev (map (fn {w} {[(source-of (fst w) (snd w)) (snd w)]}) wanted) secs (fn {got} {k (if got (cons (snd (fst got)) (tail got)) NIL)}))})]
     [(fst {page.ask}) (fn {verb surf x k} {page.ask page verb surf x k})]
     [(fst {value}) (fn {id} {page-value page id})]
     [(fst {set-value}) (fn {id v} {page-set page id v})]
@@ -208,22 +277,32 @@
   (hash-put page [:asked (1+ (page :asked))])})
 (fun {page.ask page verb where x k} {do
   =(surf (page.surf page where))
-  ?((not (all? (fn {part} {eq (hash-get surf part) (hash-get (page :surf) part)}) {:protocol :host :port}))
+  ?((not (page.own-host? page surf))
     (error (format "{}: a page may ask only the host it's from" (surf-text surf)) :perm))
   (page.count page)
-  (page.request page verb surf (if (string? x) x "") (fn {got} {
-    if (tail got) (k (p9.again (fst got) (snd got))) (k (if (hash? (fst got)) (hash-get (fst got) :text) (fst got)))}))})
+  =(asked NIL)
+  (page.hook page :ask [verb (surf-text surf)] (fn {} {do
+    (set! {asked} T)
+    (page.request page verb surf (if (string? x) x "") (fn {got} {
+      if (tail got) (k (p9.again (fst got) (snd got))) (k (if (hash? (fst got)) (hash-get (fst got) :text) (fst got)))}))}))
+  (if asked NIL (k (p9.again (format "{}: refused by its reader" (surf-text surf)) :perm)))})
 ; ... and another page fetched to go to: the last one asked for, whatever others were before it came
-(fun {page.go page verb surf text} {do
-  =(under-way (page :wanted))
-  (hash-put page [:wanted [verb surf text]])
-  (if under-way NIL (page.leave page))})
+(fun {page.go page verb surf text} {
+  if (and (eq verb :select) (hash-get surf :part) (eq (page.whole surf) (page.whole (page :surf))))
+    (do (hash-put page [:part (hash-get surf :part)] {:changed T}) NIL)       ; (a part of this one: its program shows it)
+    (do (page.hook page :open [verb (surf-text surf)] (fn {} {do
+      =(under-way (page :wanted))
+      (hash-put page [:wanted [verb surf text]])
+      (if under-way NIL (page.leave page))})) NIL)})
+(fun {page.whole surf} {do =(s (hash-clone surf)) (hash-put s {:part NIL}) (surf-text s)})
+; ... given up
+(fun {page-stop page} {do (hash-put page {:wanted NIL}) NIL})
 (fun {page.leave page} {do
   =(it (page :wanted))
   (page.request page (fst it) (snd it) (thd it) (fn {got} {
-    if (neq (page :wanted) it) (page.leave page) (do
+    if (neq (page :wanted) it) (if (page :wanted) (page.leave page) NIL) (do
       (hash-put page {:wanted NIL})
-      (if (tail got) (page.alert page (fst got)) (if (hash? (fst got)) (hash-put page [:go (fst got)])))
+      (if (tail got) (page.hook page :failed [(surf-text (snd it)) (fst got) (snd got)] (fn {} {page.alert page (fst got)})) (if (hash? (fst got)) (hash-put page [:go (fst got)])))
       NIL)}))})
 (fun {hash? x} {eq (type-of x) :hash})
 
@@ -237,9 +316,48 @@
     {(eq event :follow) (do
       =(surf (page.surf page (or (idml-attr x :surf) "")))
       (events-signal ev source :follow (surf-text surf) (fn {s d} {page.go page :select surf ""})))}
-    {(and (eq event :press) (eq (idml-attr x :action) "submit")) (page.submit page (page.form-of page id))}
+    {(eq event :edit) (do (page-set page id data) (page.latest page source :edit (page-value page id)))}
+    {(and (eq event :press) (eq (idml-attr x :action) "submit") (nil? (events.for ev source :press))) (page.submit page (page.form-of page id))}
+    {(eq event :press) (events-signal ev source :press data (cond
+      {(eq (idml-attr x :action) "submit") (fn {s d} {page.submit page (page.form-of page id)})}
+      {(looks-when? (page :looks) (fst x) :pressed) (fn {s d} {page.toggle page id})}
+      {T NIL}))}
     {T (events-signal ev source event data NIL)})
   NIL})
+(fun {page.toggle page id} {do
+  =(had (page :pressed))
+  (hash-put page [:pressed (if (elem? id had) (filter (fn {i} {neq i id}) had) (cons id had))] {:changed T})
+  NIL})
+; An event of which only the last one counts: those not yet given are forgotten
+(fun {page.latest page source event data} {do
+  =(ev (page :events))
+  =(others (fn {l} {filter (fn {x} {not (and (eq (fst x) source) (eq (snd x) event))}) l}))
+  (hash-put ev [:queue (others (ev :queue))] [:now (others (ev :now))])
+  (events-signal ev source event data NIL)})
+; What's chosen, or under the mouse (key :chosen or :over), another from now on
+(fun {page.move page key id gone come} {do
+  =({was ev} (page key) (page :events))
+  (if (eq was id) NIL (do
+    (if id (page.element page id))
+    (hash-put page {:asked 0} [key id])
+    (if (eq key :chosen) (hash-put page {:changed T}))
+    (if was (events-signal ev [:element was] gone NIL NIL))
+    (if id (events-signal ev [:element id] come NIL NIL))
+    NIL))})
+(fun {page-choose page id} {page.move page :chosen id :leave :choose})
+(fun {page-over page id} {page.move page :over id :out :over})
+(fun {page-size page columns lines} {do
+  =(had (page :size))
+  (hash-put page [:size [columns lines]])
+  (if (and had (neq had (page :size))) (page.latest page [:element :page] :resize (page :size)) NIL)})
+(fun {page-scroll page first lines} {page.latest page [:element :page] :scroll [first lines]})
+(fun {page-key page key} {do
+  =({ev source} (page :events) [:element :keys])
+  (if (events.for ev source :press) (do (hash-put page {:asked 0}) (events-signal ev source :press key NIL) T) NIL)})
+; Left: its :unload handlers are run now, as far as they go without waiting.  What it has still to do is done if it's come
+; back to, and run again
+(fun {page-leave page surf} {do (events.give (page :events) [:element :page] :unload surf NIL) NIL})
+(fun {page-return page} {events-signal (page :events) [:element :page] :return NIL NIL})
 (fun {page.form-of page id} {
   or (find (fn {f} {page.look (drop 2 f) (idml.name-of id)}) (idml-find (page :items) :form)) (error "It isn't in a form" :inval)})
 (fun {page.submit page form} {do
@@ -250,60 +368,24 @@
     (page.go page verb (page.surf page (or (idml-attr form :surf) "")) (freeze data))}))})
 (fun {page-run page secs} {events-run (page :events) secs})
 
-; ---- For a terminal
-(fun {page.clean s} {str-join (filter (fn {c} {do =(n (char-code c)) (or (eq n 10) (and (>= n 32) (< n 127)) (>= n 160))}) (str-chars s))})
+; ---- For a terminal: only what's a character (lib/layout.dl makes a page's rows)
+; ... each a byte, Latin-1's: UTF-8 past that has something like it, or a ?
+(fun {page.clean s} {
+  if (all? (fn {c} {do =(n (char-code c)) (or (eq n 10) (and (>= n 32) (< n 127)))}) (str-chars s)) s (do
+    =({at end out} 0 (len s) NIL)
+    (while (< at end)
+      =(n (char-code (char-at s at)))
+      =(more (cond {(< n 194) 0} {(< n 224) 1} {(< n 240) 2} {(< n 245) 3} {T 0}))
+      =(rest (if (< (+ at more) end) (map char-code (str-chars (substring s (1+ at) more))) NIL))
+      (if (and (> more 0) rest (all? (fn {c} {and (>= c 128) (< c 192)}) rest))
+        (do
+          =(code (foldl (fn {a c} {+ (* a 64) (- c 128)}) (- n (nth more {0 192 224 240})) rest))
+          =(out (cons (cond {(< code 160) ""} {(< code 256) (code-char code)} {T (or (hash-get page.like code) "?")}) out))
+          =(at (+ at 1 more)))
+        (do
+          (if (or (eq n 10) (and (>= n 32) (< n 127)) (>= n 160)) =(out (cons (code-char n) out)))
+          =(at (1+ at)))))
+    (str-join (reverse out)))})
+(def {page.like} #({{8208 "-"} {8209 "-"} {8211 "-"} {8212 "-"} {8216 "'"} {8217 "'"} {8220 "\""} {8221 "\""} {8226 "*"} {8230 "..."} {8242 "'"}
+  {8243 "\""} {8364 "EUR"} {8592 "<-"} {8594 "->"} {8722 "-"} {65279 ""}}))
 
-; A paragraph's lines, no wider than width (a word that is has one to itself)
-(fun {page.wrap text width} {do
-  =({lines line} NIL "")
-  (each {w (filter (fn {w} {neq w ""}) (str-split (str-replace text "\n" " ") " "))} (cond
-    {(eq line "") (set! {line} w)}
-    {(<= (+ (len line) 1 (len w)) width) (set! {line} (str-join [line " " w]))}
-    {T (do (set! {lines} (cons line lines)) (set! {line} w))}))
-  (reverse (if (eq line "") lines (cons line lines)))})
-
-(fun {page-text page width} {do
-  =({out controls} NIL NIL)                ; (the last first; "" a line between two blocks)
-  =(put (fn {l} {(set! {out} (cons l out))}))
-  =(gap (fn {} {if (and out (neq (fst out) "")) (set! {out} (cons "" out))}))
-  =(control (fn {kind x} {do (set! {controls} (cons [kind (to-atom (page.id x))] controls)) (format "[{}]" (len controls))}))
-  =(inline (fn {x} {cond
-    {(string? x) (page.clean x)}
-    {(eq (fst x) :link) (+ (all-of (drop 2 x)) (control :link x))}
-    {(eq (fst x) :input) (do
-      =({kind label} (page.kind x) (str-trim (all-of (drop 2 x))))
-      =(label (if (or (eq label "") (eq kind :button)) label (+ label ": ")))
-      (cond
-        {(eq kind :hidden) ""}
-        {(eq kind :button) (str-join ["<" label ">" (control :button x)])}
-        {(eq kind :check) (str-join [label "[" (if (page.checked? x) "x" " ") "]" (control :check x)])}
-        {T (str-join [label "[" (page.clean (page.value x)) "]" (control :text x)])}))}
-    {T (all-of (drop 2 x))}}))
-  =(all-of (fn {items} {str-join (map inline items)}))
-  =(flow (fn {items first rest} {do          ; (text and what's in it, first before its first line and rest before the others)
-    =(before first)
-    (each {l (page.wrap (all-of items) (- width (len first)))} (do (set! {out} (cons (+ before l) out)) (set! {before} rest)))}))
-  =(blocks (fn {items first rest} {do       ; (loose text between blocks as paragraphs)
-    =(run NIL)
-    =(end-run (fn {} {if run (do (flow (reverse run) first rest) (set! {run} NIL))}))
-    (each {x items} (if (or (string? x) (not (hash-get idml.blocks (fst x)))) (set! {run} (cons x run)) (do (end-run) (block x))))
-    (end-run)}))
-  =(block (fn {x} {do
-    =({kind items} (fst x) (drop 2 x))
-    (cond
-      {(elem? kind {:metadata :title}) NIL}
-      {(elem? kind {:h1 :h2 :h3 :h4 :h5 :h6}) (do
-        (gap)
-        (flow items "" "")
-        (if (elem? kind {:h1 :h2}) (put (str-repeat (if (eq kind :h1) "=" "-") (if out (len (fst out)) 0))))
-        (gap))}
-      {(elem? kind {:pre :code}) (do (gap) (each {l (str-split (page.clean (idml-text x)) "\n")} (put l)) (gap))}
-      {(eq kind :hr) (do (gap) (put (str-repeat "-" width)) (gap))}
-      {(eq kind :item) (blocks items "* " "  ")}
-      {(eq kind :input) (flow [x] "" "")}
-      {(elem? kind {:idml :document :list :form :quote}) (do (gap) (blocks items "" "") (gap))}
-      {T (do (blocks items "" "") (gap))})}))
-  (blocks (page :items) "" "")
-  (hash-put page {:changed NIL})
-  =(out (if (and out (eq (fst out) "")) (tail out) out))
-  [(+ (str-join (reverse out) "\n") "\n") (reverse controls)]})

@@ -1,0 +1,100 @@
+; window.dl - windows by SDL (WindowsSdl.cs), with its own driver for a screen that isn't there, so none's seen: what's shown, what
+; happens, given to SDL's own queue, and how a program with one ends; and surf in one
+(setenv "DANLANG_WINDOW" "sdl") (setenv "SDL_VIDEO_DRIVER" "dummy") (setenv "DANLANG_WINDOW_SCALE" "1")
+(use "surf")
+
+(fun {pixels w places} {do =(f (window-frame w)) (map (fn {p} {surface-pixel f (fst p) (snd p)}) places)})
+(fun {all-events w} {do =({got e} NIL (window-event w 0.05)) (while e =(got (join got [e])) =(e (window-event w 0.05))) got})
+(fun {after w e} {do (window-feed w e) (all-events w)})
+
+(def {w} (window 64 48 "Títle"))
+(check [(type-of w) (window-size w) (window-frame w) (window-event w)] {:window {64 48} NIL NIL})
+(def {before} (clock)) (check (window-event w 0.1) NIL) (check (>= (- (clock) before) 0.09) T)
+
+; ---- What's shown: as it was then; smaller than the window, the rest of it's black; larger, what fits
+(def {s} (surface 64 48 {1 2 3})) (surface-pen s {250 5 9}) (surface-plot s 63 47)
+(window-show w s) (surface-clear s 0)
+(check (surface-size (window-frame w)) {64 48})
+(check (pixels w {{0 0} {62 47} {63 47}}) {{1 2 3} {1 2 3} {250 5 9}})
+(window-show w (surface 10 10 {9 9 9})) (check (pixels w {{9 9} {10 9} {9 10} {63 47}}) {{9 9 9} {0 0 0} {0 0 0} {0 0 0}})
+(def {s} (surface 200 200 {4 4 4})) (surface-pen s {8 8 8}) (surface-plot s 63 47)
+(window-show w s) (check (pixels w {{0 0} {63 47} {62 47}}) {{4 4 4} {8 8 8} {4 4 4}})
+
+; ---- What happens
+(check (after w [:key (code-char 8)]) [[:key (code-char 8)]])
+(check (map (fn {k} {after w [:key k]}) {\cr :up :down :left :right :home :end :ins :del :pgup :pgdn :f1 :f12 :backtab})
+  {{{:key \cr}} {{:key :up}} {{:key :down}} {{:key :left}} {{:key :right}} {{:key :home}} {{:key :end}} {{:key :ins}} {{:key :del}}
+   {{:key :pgup}} {{:key :pgdn}} {{:key :f1}} {{:key :f12}} {{:key :backtab}}})
+(each {code {1 3 9 12 26 27 28 29}} (check (after w [:key (code-char code)]) [[:key (code-char code)]]))
+(check (after w {:text "a~"}) {{:text "a~"}})
+(check (after w {:text "é€"}) {{:text "é€"}})      ; (UTF-8's bytes, as danlang has all text)
+(check (after w {:mouse 5 6}) {{:mouse 5 6}})
+(check (map (fn {n} {join (after w [:press 63 47 n]) (after w [:release 0 0 n])}) {1 2 4})
+  {{{:press 63 47 1} {:release 0 0 1}} {{:press 63 47 2} {:release 0 0 2}} {{:press 63 47 4} {:release 0 0 4}}})
+(check (after w {:wheel 3 4 2}) {{:wheel 3 4 2}}) (check (after w {:wheel 3 4 -1}) {{:wheel 3 4 -1}})
+(check (after w {:mouse 500 -9}) {{:mouse 63 0}})       ; (a button held and the mouse taken out of it)
+(check (after w {:close}) {{:close}})                   ; (the program's to do)
+; in their order; of moves one after another, the last
+(each {e {{:mouse 1 1} {:mouse 2 2} {:press 2 2 1} {:mouse 3 3} {:text "x"} {:key :up}}} (window-feed w e))
+(check (all-events w) {{:mouse 2 2} {:press 2 2 1} {:mouse 3 3} {:text "x"} {:key :up}})
+
+; ---- Another size: told, and what was shown is still there till there's more
+(window-show w (surface 64 48 {7 7 7}))
+(check (after w {:size 100 90}) {{:size 100 90}}) (check (window-size w) {100 90})
+(check (pixels w {{63 47} {99 89}}) {{7 7 7} {0 0 0}})
+(check (after w {:size 100 90}) NIL)
+(window-show w (surface 100 90 {6 6 6})) (check (pixels w {{99 89}}) {{6 6 6}})
+
+; ---- Two at once: each has its own
+(def {v} (window 30 20 "Another"))
+(window-feed w {:text "w"}) (window-feed v {:text "v"}) (window-show v (surface 30 20 {1 1 1}))
+(check [(all-events v) (all-events w)] {{{:text "v"}} {{:text "w"}}})
+(check [(pixels v {{0 0}}) (pixels w {{0 0}})] {{{1 1 1}} {{6 6 6}}})
+(window-close v) (window-close v) (check (after w {:text "still"}) {{:text "still"}})
+(check (error-code (window-show v s)) :badf)
+(window-close w)
+(check (map (fn {f} {try (f) &code}) [(fn {} {window-event w}) (fn {} {window-show w s}) (fn {} {window-size w})]) {:badf :badf :badf})
+
+; ---- A screen with small pixels: each drawn is 3 by 3 of them
+(setenv "DANLANG_WINDOW_SCALE" "3")
+(def {w} (window 20 10 "Large"))
+(check (window-size w) {20 10})
+(def {s} (surface 20 10)) (surface-pen s {9 8 7}) (surface-plot s 19 9) (surface-plot s 1 0) (window-show w s)
+(check (surface-size (window-frame w)) {60 30})
+(check (pixels w {{2 0} {3 0} {5 2} {6 0} {3 3} {56 27} {57 27} {59 29}}) {{0 0 0} {9 8 7} {9 8 7} {0 0 0} {0 0 0} {0 0 0} {9 8 7} {9 8 7}})
+(check (after w {:mouse 19 9}) {{:mouse 19 9}}) (check (after w {:press 7 3 1}) {{:press 7 3 1}})
+(check (after w {:size 33 21}) {{:size 33 21}}) (check (surface-size (window-frame w)) {99 63})
+(window-close w)
+(setenv "DANLANG_WINDOW_SCALE" "1")
+
+; ---- How a program with a window ends: its window with it, and its status its own
+(fun {ends text} {do
+  =(path (+ (or $TEMP $TMPDIR "/tmp") "/window-test.dl"))
+  (write-file path text)
+  =(started (clock))
+  =(status (wait (spawn "danlang" path)))
+  (remove path)
+  [status (< (- (clock) started) 20)]})
+(def {opens} "(def {w} (window 50 40 \"x\")) (window-show w (surface 50 40)) ")
+(check (ends opens) {0 T})
+(check (ends (+ opens "(exit 7)")) {7 T})
+(check (ends (+ opens "(window-close w) (sleep 0.1) (exit 3)")) {3 T})
+(check (fst (ends (+ opens "(error \"no more\")"))) 1)
+; one that can't be had is an error like others
+(check (ends "(setenv \"SDL_VIDEO_DRIVER\" \"no-such\") (exit (if (eq (try (window 5 5 \"x\") &code) :nosys) 5 6))") {5 T})
+
+; ---- surf in one: drawn as in the window that isn't there, and told what happens as it is
+(fun {doc text} {#([[:surf (surf-parse "grid!h/a/x.idml")] [:type "text/idml"] [:text text]])})
+(fun {settled b} {do (dotimes {i 4} (do (surfer-step b 0.02) (surf.events b))) (while (b :waiting) (surf.next b)) (surf-draw b) b})
+(def {b} (new-surf (window 320 160 "Test")))
+(surfer-show b (doc "~idml{~metadata{~title{Title}}~document{~h1{Head}Hello ~b{you} ~i{and} ~u{it} ~link(surf: y){there}}}")) (settled b)
+(def {want} (do =(o (open (str-join [grid-dir "pictures/surf-page.png"]))) =(p (picture (from-bytes (read-bytes o 10000000)))) (close o) p))
+(check (eq (surface-bytes (window-frame (b :window))) (surface-bytes want)) T)
+(surfer-show b (doc "~idml{~metadata{~code{(on :page :resize (fn {i d} {set-value :size (repr d)}))}}~document{~input(name: one){One}~p{~span(id: size){-}}}}")) (settled b)
+(window-feed (b :window) {:press 43 21 1}) (window-feed (b :window) {:release 43 21 1}) (window-feed (b :window) {:text "Dan"}) (window-feed (b :window) {:key \cr}) (settled b)
+(check (page-value (b :page) :one) "Dan")
+(window-feed (b :window) {:size 640 320}) (settled b)
+(check [(b :columns) (b :lines) (surface-size (window-frame (b :window)))] {80 20 {640 320}})
+(check (page-value (b :page) :size) "{80 18}")
+(window-close (b :window))
+(unsetenv "DANLANG_WINDOW") (unsetenv "SDL_VIDEO_DRIVER") (unsetenv "DANLANG_WINDOW_SCALE")

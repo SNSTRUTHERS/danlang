@@ -267,7 +267,7 @@ public partial class Builtins
         static int Rank(LVal v) => v.ValType switch {
             LVal.LE.NUM => 0, LVal.LE.CHAR => 1, LVal.LE.STR => 2, LVal.LE.ATOM => 3, LVal.LE.SYM => 4, LVal.LE.QEXPR => 5,
             LVal.LE.SEXPR => 6, LVal.LE.T => 7, LVal.LE.FUN => 8, LVal.LE.HASH => 9, LVal.LE.BUFFER => 10,
-            LVal.LE.STREAM => 11, LVal.LE.ERR => 12, _ => 13
+            LVal.LE.STREAM => 11, LVal.LE.ERR => 12, LVal.LE.THING => 13, _ => 14
         };
         var kind = Rank(x).CompareTo(Rank(y));
         if (kind != 0) return Math.Sign(kind);

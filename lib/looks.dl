@@ -1,0 +1,230 @@
+; looks.dl - how a page's elements are shown: IDML's ~look, ~palette and ~looks (the specification is the Hydra-16's
+; docs/design/idml.md, part 3)
+;
+;   (new-looks)                 a set of looks: the first ones, and no others.  A set is a hash, changed in place
+;   (looks-add s items)         NIL: the ~look and ~palette elements in items taken into it, in their order
+;   (looks-in document)         those in a document's metadata; or all of them, if it has no metadata
+;   (looks-wanted document)     the SURFs, as written, of the ~looks there
+;   (looks-get s name prop)     a property as it was written, a string; NIL if the look has none
+;   (looks-set s name prop v)   NIL: it changed; v NIL: gone
+;   (looks-of s name states)    a hash of the look's properties, as values, with what's so (:narrow, :chosen ...) laid on
+;   (looks-when? s name state)  T if the look has a when: for that
+;   (looks-colour s colour)     a colour: NIL (the reader's own), 0 to 255, or {red green blue}
+;   (colour-near c n)           the nearest of the terminal's first n (16 or 256) to one of those
+;
+; Properties' values: :text {plain attributes}, plain T if it ends those from outside; :space and :pad {lines columns};
+; :edge {kind colour}; :marks :none, :number or a string; :width columns, or {n d} for a share; :share a list; :kind,
+; :align, :lines and :flow an atom; :columns and :gap a number; :ink, :paper and :rule a string
+(use "idml")
+
+(def {looks.first} """
+~look(name: idml, kind: block)
+~look(name: document, kind: block)
+~look(name: p, kind: block, space: 1)
+~look(name: h1, kind: block, space: 1, text: bold, ink: accent, rule: =)
+~look(name: h2, kind: block, space: 1, text: bold, ink: accent, rule: -)
+~look(name: h3, kind: block, space: 1, text: bold, ink: accent)
+~look(name: h4, kind: block, space: 1, text: bold)
+~look(name: h5, kind: block, space: 1, text: underline)
+~look(name: h6, kind: block, space: 1, text: dim)
+~look(name: pre, kind: block, space: 1, lines: kept)
+~look(name: code, like: pre)
+~look(name: quote, kind: block, space: 1, edge: bar quiet)
+~look(name: list, kind: block, space: 1, marks: "* ")
+~look(name: steps, like: list, marks: number)
+~look(name: item, kind: block)
+~look(name: form, kind: block, space: 1)
+~look(name: table, kind: block, space: 1, flow: table, gap: 2)
+~look(name: row, kind: block)
+~look(name: cell, kind: block)
+~look(name: head, like: cell, text: bold)
+~look(name: metadata, kind: none)
+~look(name: title, like: metadata)
+~look(name: palette, like: metadata)
+~look(name: look, like: metadata)
+~look(name: looks, like: metadata)
+
+~look(name: b, text: bold)
+~look(name: dim, text: dim)
+~look(name: i, text: italic)
+~look(name: u, text: underline)
+~look(name: blink, text: blink)
+~look(name: rev, text: reverse)
+~look(name: hide, text: hidden)
+~look(name: s, text: strike)
+
+~look(name: link, text: underline, ink: link)
+~look(name: link, when: visited, ink: quiet)
+~look(name: link, when: chosen, text: reverse)
+~look(name: input, when: chosen, text: reverse)
+~palette(ink: default, paper: default, link: bright-cyan, accent: bright-yellow, quiet: bright-black, alarm: bright-red)
+""")
+(def {looks.ansi} {"black" "red" "green" "yellow" "blue" "magenta" "cyan" "white" "bright-black" "bright-red" "bright-green"
+  "bright-yellow" "bright-blue" "bright-magenta" "bright-cyan" "bright-white"})
+(def {looks.text} {:bold :dim :italic :underline :blink :reverse :hidden :strike})     ; (in the order a style has them)
+(def {looks.states} {:narrow :plain :visited :chosen :pressed})                        ; (in the order they're laid on)
+
+; ---- Values: each from its text, or NIL
+
+(fun {looks.words s} {filter (fn {w} {neq w ""}) (str-split (str-lower s) " ")})
+; A whole number from least on, of 4 digits at the most
+(fun {looks.whole s least} {do
+  =(n (if (and (neq s "") (<= (len s) 4) (all? digit? (str-chars s))) (val s) -1))
+  (if (>= n least) n NIL)})
+(fun {looks.wholes words least} {do
+  =(l (map (fn {w} {looks.whole w least}) words))
+  (if (or (nil? l) (elem? NIL l)) NIL l)})
+(fun {looks.one-of s atoms} {do =(a (if (all? idml.name-char? (str-chars s)) (to-atom (str-lower s)) NIL)) (if (elem? a atoms) a NIL)})
+(fun {looks.hex? s} {and (eq (len s) 7) (eq (char-at s 0) \#) (all? (fn {c} {>=0 (index-of "0123456789abcdef" c)}) (str-chars (str-lower (substring s 1))))})
+; A colour's text, if it's written as one can be (a palette may have the name later)
+(fun {looks.colour-text s} {do
+  =(s (str-lower s))
+  (cond
+    {(eq s "") NIL}
+    {(looks.hex? s) s}
+    {(digit? (char-at s 0)) (do =(n (looks.whole s 0)) (if (and n (<= n 255)) s NIL))}
+    {(and (alpha? (char-at s 0)) (all? idml.name-char? (str-chars s))) s}
+    {T NIL})})
+(def {looks.most-room} 20)      ; (a page of nothing else would be as long as it liked)
+(fun {looks.room s} {do
+  =(l (looks.wholes (looks.words s) 0))
+  (cond {(or (nil? l) (> (foldl max 0 l) looks.most-room)) NIL} {(eq (len l) 1) [(fst l) (fst l)]} {(eq (len l) 2) l} {T NIL})})
+(fun {looks.attributes s} {do
+  =(l (map (fn {w} {looks.one-of w (cons :plain looks.text)}) (looks.words s)))
+  (if (or (nil? l) (elem? NIL l)) NIL
+    [(elem? :plain l) (filter (fn {a} {elem? a l}) looks.text)])})
+(fun {looks.edge s} {do
+  =(l (looks.words s))
+  =(kind (if l (looks.one-of (fst l) {:none :line :double :bar}) NIL))
+  =(colour (if (> (len l) 1) (looks.colour-text (snd l)) NIL))
+  (if (or (nil? kind) (> (len l) 2) (and (> (len l) 1) (nil? colour))) NIL [kind colour])})
+(fun {looks.width s} {do
+  =(l (map (fn {w} {looks.whole w 1}) (str-split s "/")))
+  (cond {(or (elem? NIL l) (> (len l) 2)) NIL} {(eq (len l) 1) (fst l)} {(> (fst l) (snd l)) NIL} {T l})})
+
+; (One number is the lines alone for space, and the columns too for pad)
+(def {looks.properties} #())
+(hash-put looks.properties
+  [:text looks.attributes]
+  [:ink looks.colour-text]
+  [:paper looks.colour-text]
+  [:kind (fn {s} {looks.one-of s {:block :inline :none}})]
+  [:space (fn {s} {do =(l (looks.room s)) (if (and l (eq (len (looks.words s)) 1)) [(fst l) 0] l)})]
+  [:pad looks.room]
+  [:edge looks.edge]
+  [:rule (fn {s} {if (and (eq (len s) 1) (> (char-code (char-at s 0)) 32)) s NIL})]
+  [:width looks.width]
+  [:align (fn {s} {looks.one-of s {:left :centre :right}})]
+  [:lines (fn {s} {looks.one-of s {:wrap :kept}})]
+  [:marks (fn {s} {or (looks.one-of s {:none :number}) (if (or (eq s "") (contains? s "\n") (> (len s) 8)) NIL s)})]
+  [:flow (fn {s} {looks.one-of s {:down :across :grid :table}})]
+  [:share (fn {s} {looks.wholes (looks.words s) 1})]
+  [:columns (fn {s} {looks.whole s 1})]
+  [:gap (fn {s} {looks.whole s 0})])
+(fun {looks.value prop s} {do
+  =(f (hash-get looks.properties prop))
+  (if (and f (string? s)) (f s) NIL)})
+
+; ---- Sets.  :looks and :whens are hashes by name, of a hash {property {text value}} (never changed in place, as sets share
+; them) and of a list {{state hash} ...}; :palette has colours' texts by name
+
+(fun {looks.copy h} {do =(new #()) (each {k (hash-keys h)} (hash-put new [k (hash-get h k)])) new})
+(fun {looks.clone s} {#([[:looks (looks.copy (hash-get s :looks))] [:whens (looks.copy (hash-get s :whens))] [:palette (looks.copy (hash-get s :palette))]])})
+(fun {new-looks} {looks.clone looks.base})
+
+(fun {looks-add s items} {do
+  (each {x (looks.all items)} (if (eq (fst x) :look) (looks.define s x) (looks.colours s x)))
+  NIL})
+(fun {looks.all items} {
+  foldl (fn {out x} {cond {(string? x) out} {(elem? (fst x) {:look :palette}) (join out [x])} {T (join out (looks.all (drop 2 x)))}}) NIL items})
+(fun {looks.colours s x} {
+  each {a (snd x)} (if (and (looks.colour-text (snd a)) (not (looks.fixed? (idml.name-of (fst a)))))
+    (hash-put (hash-get s :palette) [(fst a) (looks.colour-text (snd a))]))})
+(fun {looks.fixed? name} {or (elem? name looks.ansi) (eq name "default")})
+
+; A ~look's properties laid over a hash of them
+(fun {looks.lay h attrs} {do
+  =(new (looks.copy h))
+  (each {a attrs} (do
+    =(v (looks.value (fst a) (snd a)))
+    (if v (hash-put new [(fst a) [(snd a) v]]))))
+  new})
+(fun {looks.define s x} {do
+  =(named (fn {a} {do =(v (idml-attr x a)) (if (and v (neq v "") (all? idml.name-char? (str-chars v))) (to-atom (str-lower v)) NIL)}))
+  =({name like when} (named :name) (named :like) (named :when))
+  =({looks whens} (hash-get s :looks) (hash-get s :whens))
+  (cond
+    {(nil? name) NIL}
+    {(idml-attr x :when) (if (elem? when looks.states) (hash-put whens
+      [name (join (or (hash-get whens name) NIL) [[when (looks.lay #() (snd x))]])]))}
+    {T (do
+      (hash-put looks [name (looks.lay (or (if like (hash-get looks like) NIL) #()) (snd x))])
+      =(own (if (and like (hash-get whens like)) (hash-get whens like) NIL))
+      (hash-put whens [name own]))})})
+
+(fun {looks-get s name prop} {do
+  =(h (hash-get (hash-get s :looks) name))
+  =(it (if h (hash-get h prop) NIL))
+  (if it (fst it) NIL)})
+(fun {looks-set s name prop v} {do
+  ?((not (and (atom? name) (atom? prop))) (error "A look's name and its property are atoms" :inval))
+  ?((nil? (hash-get looks.properties prop)) (error (format "A look has no property {}" (idml.name-of prop)) :inval))
+  =(v (if (num? v) (to-str v) v))
+  =(value (if v (looks.value prop v) NIL))
+  ?((and v (nil? value)) (error (format "'{}' isn't a value of a look's {}" (if (string? v) v (repr v)) (idml.name-of prop)) :inval))
+  =(h (looks.copy (or (hash-get (hash-get s :looks) name) #())))
+  (if v (hash-put h [prop [v value]]) (hash-remove h prop))
+  (hash-put (hash-get s :looks) [name h])
+  NIL})
+(fun {looks-when? s name state} {any? (fn {w} {eq (fst w) state}) (or (hash-get (hash-get s :whens) name) NIL)})
+(fun {looks-of s name states} {do
+  =(out #())
+  =(lay (fn {h} {each {k (hash-keys h)} (hash-put out [k (snd (hash-get h k))])}))
+  =({h whens} (hash-get (hash-get s :looks) name) (hash-get (hash-get s :whens) name))
+  (if h (lay h))
+  (if (and whens states)
+    (each {state looks.states} (if (elem? state states)
+      (each {w whens} (if (eq (fst w) state) (lay (snd w)))))))
+  out})
+
+; What a document has of them
+(fun {looks.where document} {or (idml-find document :metadata) document})
+(fun {looks-in document} {looks.all (looks.where document)})
+(fun {looks-wanted document} {filter (fn {s} {and s (neq s "")}) (map (fn {x} {idml-attr x :surf}) (idml-find (looks.where document) :looks))})
+
+; ---- Colours
+
+(fun {looks-colour s colour} {looks.find s colour 8})
+(fun {looks.find s colour turns} {do
+  =(at (index-of looks.ansi colour))
+  (cond
+    {(or (nil? colour) (eq colour "") (eq colour "default") (zero? turns)) NIL}
+    {(>=0 at) at}
+    {(eq (char-at colour 0) \#) (looks.rgb colour)}
+    {(digit? (char-at colour 0)) (val colour)}
+    {T (looks.find s (hash-get (hash-get s :palette) (to-atom colour)) (1- turns))})})
+(fun {looks.rgb s} {map (fn {i} {+ (* 16 (looks.digit (char-at s i))) (looks.digit (char-at s (1+ i)))}) {1 3 5}})
+(fun {looks.digit c} {index-of "0123456789abcdef" c})
+
+; The terminal's 256: the 16, a cube of 6 x 6 x 6, and 24 greys
+(def {looks.16} {{0 0 0} {205 0 0} {0 205 0} {205 205 0} {0 0 238} {205 0 205} {0 205 205} {229 229 229}
+  {127 127 127} {255 0 0} {0 255 0} {255 255 0} {92 92 255} {255 0 255} {0 255 255} {255 255 255}})
+(def {looks.steps} {0 95 135 175 215 255})
+(fun {looks.parts n} {cond
+  {(< n 16) (nth n looks.16)}
+  {(>= n 232) (do =(g (+ 8 (* 10 (- n 232)))) [g g g])}
+  {T (do =(n (- n 16)) [(nth (div n 36) looks.steps) (nth (mod (div n 6) 6) looks.steps) (nth (mod n 6) looks.steps)])}})
+(fun {looks.apart a b} {do =({r g b} (- (fst a) (fst b)) (- (snd a) (snd b)) (- (thd a) (thd b))) (+ (* r r) (* g g) (* b b))})
+(fun {looks.nearest rgb from to} {do
+  =({best at} NIL from)
+  (each {n (range from to)} (do
+    =(d (looks.apart rgb (looks.parts n)))
+    (if (or (nil? best) (< d best)) (do (set! {best} d) (set! {at} n)))))
+  at})
+(fun {colour-near c n} {cond
+  {(nil? c) NIL}
+  {(num? c) (if (< c n) c (looks.nearest (looks.parts c) 0 16))}
+  {T (looks.nearest c (if (eq n 16) 0 16) n)}})
+
+(def {looks.base} #([[:looks #()] [:whens #()] [:palette #()]]))
+(looks-add looks.base (idml-read looks.first))

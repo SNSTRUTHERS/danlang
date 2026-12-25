@@ -1,0 +1,23 @@
+; video.dl - drawing with the words hylang's video.hl has, on a surface
+;
+;   (draw-on s)                 what's drawn goes on the surface s, from now on; NIL
+;   (pen c)                     drawn in the colour c: {red green blue}, 0-255 each, "#rrggbb", or one of a terminal's 256
+;   (plot x y)                  a pixel
+;   (line x0 y0 x1 y1)          a line, its ends part of it
+;   (box x0 y0 x1 y1)           a rectangle's edge, by two of its corners; (bar x0 y0 x1 y1), filled
+;   (circle x y r)              a circle round x y, r pixels from it; (disc x y r), filled
+;   (text x y s)                text, 8 pixels by 8 a letter
+;   (clear)                     all of it black
+; The built-ins have more: surface-cells, surface-draw, surface-clip ...
+
+(def {video.surface} NIL)
+(fun {draw-on s} {do (surface-size s) (def {video.surface} s) NIL})
+(fun {pen c} {do (surface-pen video.surface c) NIL})
+(fun {plot x y} {surface-plot video.surface x y})
+(fun {line x0 y0 x1 y1} {surface-line video.surface x0 y0 x1 y1})
+(fun {box x0 y0 x1 y1} {surface-box video.surface x0 y0 x1 y1})
+(fun {bar x0 y0 x1 y1} {surface-bar video.surface x0 y0 x1 y1})
+(fun {circle x y r} {surface-circle video.surface x y r})
+(fun {disc x y r} {surface-disc video.surface x y r})
+(fun {text x y s} {surface-text video.surface x y s})
+(fun {clear} {surface-clear video.surface})

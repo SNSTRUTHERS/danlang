@@ -1,0 +1,129 @@
+; layout.dl - a page laid out in rows, and as plain text: lib/layout.dl
+(use "layout")
+
+(fun {made text} {page-open #([[:surf (surf-parse "grid!h/a/x.idml")] [:type "text/idml"] [:text text]])})
+(fun {styled looks body} {made (str-join ["~idml{~metadata{" looks "}~document{" body "}}"])})
+; its rows as text, "/" between
+(fun {row-text row} {do
+  =(s "")
+  (each {r row} (set! {s} (str-join [(str-pad-right s (fst r)) (snd r)])))
+  (str-replace s "\n" "?")})
+(fun {rows-of p width} {map row-text (hash-get (layout p width) :rows)})
+(fun {seen text width} {rows-of (made text) width})
+(fun {seen-as looks body width} {rows-of (styled looks body) width})
+; the style of the run that has a text in it
+(fun {style-of p what} {do
+  =(run (find (fn {r} {contains? (snd r) what}) (foldl join NIL (hash-get (layout p 70) :rows))))
+  (if run (thd run) :none)})
+(fun {style-in looks body what} {style-of (styled looks body) what})
+
+; ---- Paragraphs
+(check (seen "one two three four" 10) {"one two" "three four"})
+(check (seen "a\n\nb" 10) {"a" "" "b"})
+(check (seen "a~b{b}c d" 3) {"abc" "d"})
+(check (seen "a  ~b{ b }  c" 20) {"a b c"})
+(check (seen "abcdefgh ij" 5) {"abcde" "fgh" "ij"})
+(check (seen "a~br()b" 9) {"a" "b"})
+(check (seen "~nosuch{shown}" 9) {"shown"})
+(check (seen "~p{}~p{a}" 9) {"a"})
+(check (seen "" 9) NIL)
+
+; ---- The first looks' blocks
+(check (seen "~h1{Head}text~h3{Three}" 20) {"Head" "====" "" "text" "" "Three"})
+(check (seen "~pre{ a  b\n  c}" 20) {" a  b" "  c"})
+(check (seen "~quote{one two}" 7) {"| one" "| two"})
+(check (seen "~quote{a\n\nb}" 9) {"| a" "|" "| b"})
+(check (seen "~list{~item{a b c}~item{d}}" 5) {"* a b" "  c" "* d"})
+(check (seen (str-join ["~steps{" (str-repeat "~item{x}" 10) "}"]) 9) {" 1. x" " 2. x" " 3. x" " 4. x" " 5. x" " 6. x" " 7. x" " 8. x" " 9. x" "10. x"})
+(check (seen "~list{~item{a ~list{~item{b}}}}" 9) {"* a" "" "  * b"})
+(check (seen "a~hr()b" 4) {"a" "" "----" "" "b"})
+
+; ---- Tables: columns as wide as they need, or as there's room for
+(check (seen "~table{~row{~head{Name}~head{N}}~row{~cell{a}~cell{10}}}" 20) {"Name  N" "a     10"})
+(check (seen "~table{~row{~cell{aaa bbb}~cell{c}}}" 6) {"aaa  c" "bbb"})
+(check (seen "~table{~row{~cell{a}}~row{~cell{b}~cell{c}}}" 20) {"a" "b  c"})
+
+; ---- Space, pad, edge, rule, width, align
+(check (seen-as "~look(name: x, kind: block, space: 2)" "a~x{b}c" 9) {"a" "" "" "b" "" "" "c"})
+(check (seen-as "~look(name: x, kind: block, space: 0 2)" "~x{b}" 9) {"  b"})
+(check (seen-as "~look(name: x, kind: block, space: 2)~look(name: y, kind: block, space: 3)" "~x{b}~y{c}" 9) {"b" "" "" "" "c"})
+(check (seen-as "~look(name: x, kind: block, edge: line)" "~x{b}" 5) {"+---+" "|b  |" "+---+"})
+(check (seen-as "~look(name: x, kind: block, edge: double)" "~x{b}" 5) {"+===+" "|b  |" "+===+"})
+(check (seen-as "~look(name: x, kind: block, edge: line, pad: 1)" "~x{b}" 6) {"+----+" "|    |" "| b  |" "|    |" "+----+"})
+(check (seen-as "~look(name: x, kind: block, edge: line, width: 4)" "~x{b}" 20) {"+--+" "|b |" "+--+"})
+(check (seen-as "~look(name: x, kind: block, edge: line, width: 1/2)" "~x{b}" 8) {"+--+" "|b |" "+--+"})
+(check (seen-as "~look(name: x, kind: block, align: right)" "~x{b}" 4) {"   b"})
+(check (seen-as "~look(name: x, kind: block, align: centre)" "~x{b}" 5) {"  b"})
+(check (seen-as "~look(name: h1, kind: block, align: right, rule: -)" "~h1{ab}" 5) {"   ab" "   --"})
+(check (seen-as "~look(name: x, kind: block, lines: kept)" "~x{a  b\n\n c}" 9) {"a  b" "" " c"})
+(check (seen-as "~look(name: x, kind: none)" "a ~x{b}c" 9) {"a c"})
+(check (seen-as "~look(name: x, kind: block, marks: \"- \")" "~x{a\n\nb}" 9) {"- a" "" "- b"})
+
+; ---- An element the reader didn't know for a block: its paragraph ends before it, and goes on after
+(check (seen-as "~look(name: x, like: quote)" "one ~x{two\n\nthree} four" 20) {"one" "" "| two" "|" "| three" "" "four"})
+(check (seen-as "~look(name: b, kind: block)" "one ~b{two} three" 20) {"one" "" "two" "" "three"})
+
+; ---- Flow
+(def {cols} "~look(name: c, kind: block, flow: across, gap: 2)")
+(check (seen-as cols "~c{~p{one}~p{two}}" 42) [(str-join ["one" (str-repeat " " 19) "two"])])
+(check (seen-as cols "~c{~p{one}~p{two}}" 20) {"one" "" "two"})                ; (less than 16 columns each: down)
+(check (seen-as "~look(name: c, kind: block, flow: across, share: 2 1, gap: 0)" "~c{~p{a}~p{b}}" 60) [(str-join ["a" (str-repeat " " 39) "b"])])
+(check (seen-as (+ cols "~look(name: c, when: narrow, flow: down)") "~c{~p{one}~p{two}}" 59) {"one" "" "two"})
+(check (seen-as "~look(name: g, kind: block, flow: grid, columns: 2, gap: 0)~look(name: k, kind: block)" "~g{~k{a}~k{b}~k{c}}" 40)
+  [(str-join ["a" (str-repeat " " 19) "b"]) "c"])
+
+; ---- Styles: {attributes ink paper}; text adds up and ink's the nearest, paper's what's behind
+(check (style-in "" "a" "a") {NIL "ink" "paper"})
+(check (style-in "" "~b{one ~u{two}}" "two") {{:bold :underline} "ink" "paper"})
+(check (style-in "" "~u{one ~b{two}}" "two") {{:bold :underline} "ink" "paper"})
+(check (style-in "~look(name: x, text: plain)" "~b{one ~x{two}}" "two") {NIL "ink" "paper"})
+(check (style-in "~look(name: x, text: plain italic)" "~b{one ~x{two}}" "two") {{:italic} "ink" "paper"})
+(check (style-in "~look(name: x, ink: red)" "~x{one ~b{two}}" "two") {{:bold} "red" "paper"})
+(check (style-in "~look(name: x, kind: block, paper: blue)" "~x{one ~b{two}}" "two") {{:bold} "ink" "blue"})
+(check (style-in "" "~h1{Head}" "Head") {{:bold} "accent" "paper"})
+(check (style-in "" "~h1{Head}" "====") {{:bold} "accent" "paper"})
+(check (style-in "" "~quote{a}" "|") {{:line} "quiet" "paper"})
+(check (thd (fst (fst (hash-get (layout (made "~link(surf: /b){a b}") 20) :rows)))) {{:underline} "link" "paper"})
+(check (len (fst (hash-get (layout (made "~link(surf: /b){a b}") 20) :rows))) 1)       ; (one run, its space too)
+; ... a paper fills its block
+(check (seen-as "~look(name: x, kind: block, paper: blue)" "~x{b}" 4) {"b   "})
+(check (seen-as "~look(name: x, kind: block, paper: blue, pad: 1)" "~x{b}" 4) {"    " " b  " "    "})
+
+; ---- When: chosen, pressed, visited, plain
+(def {p} (made "~p{~link(surf: /b, id: one){a} ~link(surf: /c, id: two){z}}"))
+(check (style-of p "z") {{:underline} "link" "paper"})
+(page-choose p :two)
+(check (style-of p "z") {{:reverse} "link" "paper"})
+(check (style-of p "a") {{:underline} "link" "paper"})
+(hash-put p {:visited {"grid!h/b"}})
+(check (style-of p "a") {{:underline} "quiet" "paper"})
+(def {p} (styled "~look(name: r, text: hidden)~look(name: r, when: pressed, text: plain)~look(name: r, when: plain, ink: red)" "~r(id: r){word}"))
+(check (style-of p "word") {{:hidden} "ink" "paper"})
+(check (fst (page-text p 20)) "    [1]\n")
+(page-act p :r :press) (page-run p 1)
+(check (style-of p "word") {NIL "ink" "paper"})
+(page-act p :r :press) (page-run p 1)
+(check (style-of p "word") {{:hidden} "ink" "paper"})
+(hash-put p {:plain T})
+(check (style-of p "word") {{:hidden} "red" "paper"})
+
+; ---- What can be acted on, in the document's order, and where the ids are
+(def {p} (made "~h1(id: top){Top}~p{a ~link(id: go, surf: /b){b}}~form{~input(name: who, value: Dan){Name}~input(type: check, name: big){Big}~input(type: button, id: ok){OK}~input(type: hidden, name: h)}~p(id: end){end}"))
+(def {l} (layout p 40))
+(check (l :actions) {{:link :go 3 2} {:text :who 5 0} {:check :big 6 0} {:button :ok 7 0}})
+(check (map (fn {id} {hash-get (l :places) id}) {:top :go :end :none}) {0 3 9 NIL})
+(check (rows-of p 40) {"Top" "===" "" "a b" "" "Name: [Dan]" "Big: [ ]" "<OK>" "" "end"})
+(check (nth 3 (snd (nth 3 (l :rows)))) :go)
+(check (fst (page-text p 40)) "Top\n===\n\na b[1]\n\nName: [Dan][2]\nBig: [ ][3]\n<OK>[4]\n\nend\n")
+(check (snd (page-text p 40)) {{:link :go} {:text :who} {:check :big} {:button :ok}})
+; ... one in a table is counted once
+(check (snd (page-text (made "~table{~row{~cell{~link(id: a, surf: /){x}}~cell{~link(id: b, surf: /){y}}}}") 40)) {{:link :a} {:link :b}})
+
+; ---- What no page can do
+(check (contains? (str-join (seen "~pre{a\e[2Jb\tc}" 20)) "\e") NIL)
+(check (all? (fn {r} {<= (len r) 12}) (seen "~quote{~quote{~quote{~quote{~quote{~quote{~quote{~quote{abc def}}}}}}}}" 12)) T)
+; ... or cost: tables in tables, and room for ever
+(def {from} (clock))
+(check (seen (str-join [(str-repeat "~table{~row{~cell{" 14) "x" (str-repeat "}}}" 14)]) 40) {"x"})
+(check (< (- (clock) from) 5) T)
+(check (seen-as "~look(name: x, kind: block, space: 9999, pad: 9999)" "a~x{b}c" 9) {"a" "" "b" "" "c"})

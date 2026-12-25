@@ -1,4 +1,4 @@
-; demo.dl - the demonstration site (grid/serve.dl), read with the text browser (grid/surf.dl)
+; demo.dl - the demonstration site (grid/serve.dl), read with the text browser (grid/textsurf.dl)
 (use "talk")
 (def {top} (+ grid-dir "../../grid/"))
 (def {dir} (format "{}/demo-{}" (or $TEMP $TMPDIR "/tmp") (pid)))
@@ -11,8 +11,8 @@
 ; What the browser shows, told these lines, has these in turn
 (fun {told where lines wants} {do
   (write-file (+ dir "/do") (str-join (map (fn {l} {+ l "\n"}) lines)))
-  (def {args} ["surf.dl" (format "grid!localhost:{}{}" port where) "-" (+ dir "/do")])
-  =(seen (output-of (load (+ top "surf.dl"))))
+  (def {args} ["textsurf.dl" (format "grid!localhost:{}{}" port where) "-" (+ dir "/do")])
+  =(seen (output-of (load (+ top "textsurf.dl"))))
   (each {w wants} (do
     =(i (index-of seen w))
     (check [w (>= i 0)] [w T])
@@ -22,12 +22,12 @@
 (told "/guess.idml" {"1 none" "2" "1 0" "2" "1 101" "2" "b" "1 -1" "2" "q"} {"I'm thinking of one." "That isn't a number." "0 is too low." "That was 2." "101 is too high." "That was 3."
   "-1 is too low." "That was 3."})
 (told "/clock.idml" {"1" "1" "1" "q"} {"None yet" "1 so far" "2 so far" "that's three, in"})
-(told "/notes.idml" {"2 A test's note" "3" "2" "q"} {"The first one.\n<delete>[1]" "Your note: [A test's note][2]" "A test's note\n<delete>[2]" "The first one.\n<delete>[1]\n\nYour note"})
+(told "/notes.idml" {"2 A test's note" "3" "2" "q"} {"The first one. <delete>[1]" "Your note: [A test's note][2]" "A test's note <delete>[2]" "The first one. <delete>[1]\n\nYour note"})
 (check (len (ls (+ top "site/notes"))) 1)
 ; ... and typed at, a key at a time, a mistake rubbed out: by hand it reads keys, not lines
 (write-file (+ dir "/do") "g /about.txt\rb\r1 Dax\bn\rq\r")
-(def {seen} (sh-out (format "danlang \"{}surf.dl\" grid!localhost:{}/ < \"{}/do\"" top port dir)))
-(each {w {"Hello, grid" "as Dylan Beattie told it" "Hello, grid" "What's your name?: [Dan][1]"}} (do
+(def {seen} (sh-out (format "danlang \"{}textsurf.dl\" grid!localhost:{}/ < \"{}/do\"" top port dir)))
+(each {w {"Hello, grid" "as Dylan Beattie told it" "Hello, grid" "[Dan]"}} (do
   =(i (index-of seen w))
   (check [w (>= i 0)] [w T])
   (if (>= i 0) (def {seen} (substring seen (+ i (len w)))))))

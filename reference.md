@@ -493,6 +493,7 @@ value evaluated here.  Any other is unbound.  `options` is a hash:
 | `:library` | Not NIL: the library (section 5) is loaded there too, a copy of its own; it needs the built-ins it uses among the names |
 | `:ms` | The milliseconds a run there may take: past them, the error `Out of time: more than N ms` (`:time`) |
 | `:mb` | The megabytes it may add to what's in use: past them, the error `Out of memory: more than N MB` (`:nomem`) |
+| `:kb` | The same in kilobytes (`more than N KB`), for hylang above all, whose whole memory is less than a megabyte.  With both, the smaller |
 
 * What it defines stays in it, for the next run there; the program's own names aren't changed.
 * What goes in or comes out is data or functions.  A list with a symbol or an S-expression in it is an error (`Code
@@ -501,6 +502,8 @@ value evaluated here.  Any other is unbound.  `options` is a hash:
   one made there runs there, in its limits, whoever calls it.
 * `try` can catch a limit's error there, but the next call of a function, or step of a loop, is that error again, till
   the run has ended.
+* Ctrl-C is as firm there: `try` can't put it off, and the error is `interrupted` (`:intr`).  With a function given to
+  `on-note`, that's asked first, as ever.
 * `(exit n)` there is an error (`:perm`).
 
 `((new-scope {+ *}) {(* 6 (+ 3 4))})` is 42.

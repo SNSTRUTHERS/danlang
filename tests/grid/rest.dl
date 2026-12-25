@@ -155,3 +155,11 @@
 (check-error (unseal sealed (new-key)) "'unseal': it isn't as it was sealed")
 (check-error (unseal "some text" key) "'unseal': it isn't as it was sealed")
 (check-error (unseal "" key) "'unseal': it isn't as it was sealed")
+; ... HMAC-SHA256's: the published examples whose keys are long enough, 20 or 32 of character 11 (RFC 4231's first, RFC 4868's);
+; and what isn't ASCII, hashed as UTF-8 (Node's answer)
+(check (seal "Hi There" (str-repeat (+ "" (code-char 11)) 20)) "B0344C61D8DB38535CA8AFCEAF0BF12B881DC200C9833DA726E9376C2E32CFF7Hi There")
+(check (seal "Hi There" (str-repeat (+ "" (code-char 11)) 32)) "198A607EB44BFBC69903A0F1CF2BBDC5BA0AA3F3D9AE3C1C7A3B1696A0B68CF7Hi There")
+(check (seal "what do ya want for nothing?" (str-repeat "Jefe" 8))
+  "167F928588C5CC2EEF8E3093CAA0E87C9FF566A14794AA61648D81621A2A40C6what do ya want for nothing?")
+(check (seal (+ "caf" (code-char 233) " " (code-char 255)) "0123456789abcdef")
+  (+ "7B72FD5C4B4B6B46F8326FB3624E56A75D4E0CF9A20DD2BF98F8BAB2E821089Ccaf" (code-char 233) " " (code-char 255)))

@@ -470,7 +470,7 @@ an atom's or symbol's name).
 | `(freeze x)` | `x` as a text `thaw` reads: NIL, T, a number (in decimal, whatever the base), an atom, a character, a string; a list or a hash of them; a function, with the variables it uses; the rest of a run.  A built-in, a buffer, a stream, or a list with code in it (a symbol or an S-expression) is an error |
 | `(thaw text [scope])` | The value.  Nothing in the text is run; code in it is an error.  A function or the rest of a run needs `scope`, a closed one (below), and runs there: in its limits, with what it has by those names |
 | `(new-key)` | A key for `seal`, made at random: a string of 64 characters |
-| `(seal text key)` | The text with its seal before it (64 characters), which only `key` makes; a key shorter than 16 is an error |
+| `(seal text key)` | The text with its seal before it (64 characters: HMAC-SHA256 of the text, as UTF-8, in hex), which only `key` makes; a key shorter than 16 is an error |
 | `(unseal sealed key)` | The text; or, if anything in it was changed or it's another key's, the error `'unseal': it isn't as it was sealed` (`:perm`) |
 
 `(freeze [1 "two" #({{:a 1}})])` is `"{1 \"two\" (hash {:a 1})}"`, and `(freeze (let {{n 5}} (fn {x} {+ x n})))` is

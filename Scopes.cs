@@ -9,7 +9,8 @@ using System.Diagnostics;
 //     in a scope of its own globals' or where it's run (LVal.ScopeFor), so code joined to such a list stays inside;
 //   * the library is loaded in the scope itself, a copy of its own (:library), so what of it evals code (cond, unpack,
 //     repeat ...) does it there;
-//   * exit is an error there.
+//   * exit is an error there;
+//   * Ctrl-C stops the run, whatever it catches with try, as a limit does.
 // What passes between the two (the values of {name value} and of a call, either way, and what comes back) is data, or a
 // function, and never code: a list or an expression with a symbol in it is refused, as the program's own code might run
 // it in its scope without meaning to (a cond whose value it is, say).  A hash is a copy.  A function runs where it was
@@ -56,22 +57,46 @@ public static class Limits {
         LVal.Stop(_full, "nomem");
     }
 
-    // The limit that's past, if one is: its error's message and code
+    // The limit that's past, if one is (or Ctrl-C's error, in a closed scope): its error's message and code
     public static volatile string? Over;
     public static string OverCode = "";
 
-    // f run in ms milliseconds and most bytes in use (0: no limit of its own); inside another run, in what that has left
-    public static LVal In(int ms, long most, int mb, Func<LVal> f) {
-        if (ms == 0 && most == 0) return f();
+    // Ctrl-C in a closed scope: its error, and that again at each call till the last of the runs it came in has ended, as
+    // firm as a limit (else code there could catch it with try, and never be stopped).  Outside one, nothing
+    private static int _inside;                 // (the runs in closed scopes going on, one in another)
+    public static LVal Interrupted(LVal err) {
+        if (_inside > 0) lock (_lock) {
+            if (Over == null) Stop(err.ErrVal!, "intr");
+        }
+        return err;
+    }
+
+    // f run in ms milliseconds and most bytes in use (0: no limit of its own), size more (as the error says it) than as
+    // the scope was made; inside another run, in what that has left
+    public static LVal In(int ms, long most, long size, string said, Func<LVal> f) {
+        _inside++;
+        try {
+            return ms == 0 && most == 0 ? f() : Limited(ms, most, size, said, f);
+        }
+        finally {
+            if (--_inside == 0) lock (_lock) {
+                if (Over != null && OverCode == "intr") {
+                    Over = null;
+                    LVal.Interrupted = false;
+                }
+            }
+        }
+    }
+    private static LVal Limited(int ms, long most, long size, string said, Func<LVal> f) {
         var run = new Run();
         lock (_lock) {
             run.Outer = _run;
             if (_run != null) (run.Until, run.Time, run.Most, run.Memory) = (_run.Until, _run.Time, _run.Most, _run.Memory);
             var until = Stopwatch.GetTimestamp() + ms * Stopwatch.Frequency / 1000;
             if (ms > 0 && until < run.Until) (run.Until, run.Time) = (until, $"Out of time: more than {ms} ms");
-            if (most > 0 && most < run.Most) (run.Most, run.Memory) = (most, $"Out of memory: more than {mb} MB");
+            if (most > 0 && most < run.Most) (run.Most, run.Memory) = (most, $"Out of memory: more than {said}");
             run.Look = run.Most;
-            run.Room = most > 0 ? Math.Min((long)mb << 20, _room) : _room;
+            run.Room = most > 0 ? Math.Min(size, _room) : _room;
             Set(run);
             if (_watch == null) {
                 _watch = new Thread(Watch) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
@@ -87,7 +112,7 @@ public static class Limits {
                 // (a limit the run it's in is past too stops that as well: else one that goes on running others in it,
                 // each stopped in its place, never would be)
                 Set(run.Outer);
-                if (Over != null) {
+                if (Over != null && OverCode != "intr") {
                     if (_run != null && Stopwatch.GetTimestamp() >= _run.Until) Stop(_run.Time, "time");
                     else if (_run == null || OverCode != "nomem" || _run.Most > run.Most) {
                         Over = null;
@@ -135,11 +160,13 @@ public partial class Builtins {
     // (new-scope names [options]): a closed scope, a function: (scope code) runs a list's expressions in it in turn, as
     // load does a file's (the last's value), and (scope f x...) calls a function with values, both within its limits.
     // names: a name is given its value here; {name value}, the value (evaluated here).  options, a hash: :library (not NIL: the library is loaded there, a copy of its own), :ms (the milliseconds a
-    // run may take), :mb (the megabytes in use, above what there were as the scope was made)
+    // run may take), :mb or :kb (the megabytes, or the kilobytes, in use, above what there were as the scope was made; both: the smaller)
     private static LVal NewScope(LEnv e, LVal a) {
         var names = a[0];
         if (!names.IsQExpr) return LVal.Err("'new-scope' expects a list of names");
-        int ms = 0, mb = 0;
+        var ms = 0;
+        var size = 0L;                  // (:mb or :kb, in bytes, and as the error says it)
+        var said = "";
         var library = false;
         if (a.Count > 1) {
             if (!a[1].IsHash) return LVal.Err("'new-scope' expects a hash of options after the names");
@@ -147,10 +174,13 @@ public partial class Builtins {
                 var key = entry[0].ToStr();
                 var v = entry[1];
                 if (key == ":library") library = !v.IsNIL;
-                else if (key == ":ms" || key == ":mb") {
+                else if (key == ":ms" || key == ":mb" || key == ":kb") {
                     if (!v.IsPlainInt(out var n) || n < 1 || n > 1000000) return LVal.Err($"'new-scope': {key} is a number from 1 to 1000000");
                     if (key == ":ms") ms = (int)n;
-                    else mb = (int)n;
+                    else {
+                        var bytes = (long)n << (key == ":mb" ? 20 : 10);
+                        if (size == 0 || bytes < size) (size, said) = (bytes, $"{n} {(key == ":mb" ? "MB" : "KB")}");
+                    }
                 }
                 else return LVal.Err($"'new-scope': there's no option {key}");
             }
@@ -171,7 +201,7 @@ public partial class Builtins {
             }
             else return LVal.Err("'new-scope' expects names, or {name value}");
         }
-        var closed = new ClosedScope(env, e.Root, ms, mb);
+        var closed = new ClosedScope(env, e.Root, ms, size, said);
         LVal? Give() {
             foreach (var (name, v) in own) {
                 var given = closed.ToScope(v);
@@ -186,9 +216,9 @@ public partial class Builtins {
             if (r.IsErr) return r;
             Give();                 // (its names come before the library's own)
         }
-        if (mb > 0) {
+        if (size > 0) {
             GC.Collect();
-            closed.Most = GC.GetTotalMemory(false) + ((long)mb << 20);
+            closed.Most = GC.GetTotalMemory(false) + size;
         }
         var scope = LVal.Builtin((_, args) => {
             var x = args[0];
@@ -214,12 +244,14 @@ public partial class Builtins {
 public sealed class ClosedScope {
     public readonly LEnv Env;
     private readonly LEnv _home;            // (the program's global scope)
-    private readonly int _ms, _mb;
+    private readonly int _ms;
+    private readonly long _size;            // (the memory a run may add, in bytes, and as the error says it)
+    private readonly string _said;
     public long Most;                       // (the bytes in use a run may have: 0, no limit)
-    public ClosedScope(LEnv env, LEnv home, int ms, int mb) => (Env, _home, _ms, _mb) = (env, home, ms, mb);
+    public ClosedScope(LEnv env, LEnv home, int ms, long size, string said) => (Env, _home, _ms, _size, _said) = (env, home, ms, size, said);
 
     // f run within the scope's limits, its value the program's (exit, the value, means nothing outside)
-    public LVal Run(Func<LVal> f) => Limits.In(_ms, Most, _mb, () => {
+    public LVal Run(Func<LVal> f) => Limits.In(_ms, Most, _size, _said, () => {
         var v = f();
         return v.IsErr ? v : v.IsExit ? LVal.NIL() : ToProgram(v);
     });

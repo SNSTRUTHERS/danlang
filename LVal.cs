@@ -900,7 +900,8 @@ public partial class LVal {
 
     // Ctrl-C was pressed (Program's handler sets it): at the next call, or loop step, on-note's function is given its
     // note (:interrupt), and what was running goes on if that's anything but NIL; otherwise (or with no function) it's
-    // the error "interrupted" (:intr), once, which stops what it reaches as any error does (try can catch it)
+    // the error "interrupted" (:intr), once, which stops what it reaches as any error does (try can catch it, but in a
+    // closed scope: there it's the error again till the run has ended, Limits.Interrupted's)
     public static volatile bool Interrupted;
     public static LVal? CheckInterrupt() => Interrupted ? Interrupt() : null;
     internal static LVal? NoteFn;           // (on-note's function, and the scope on-note was called in)
@@ -909,13 +910,13 @@ public partial class LVal {
         if (Limits.Over is string over) return Err(over, Limits.OverCode);      // (a closed scope's limit: till its run ends)
         Interrupted = false;
         var f = NoteFn;
-        if (f == null) return Builtins.SysErr("intr");
+        if (f == null) return Limits.Interrupted(Builtins.SysErr("intr"));
         PlanEpoch++;            // (what's running doesn't go as it went: its function runs in the middle of it)
         var args = new List<LVal> { Atom("interrupt") };
         var r = f.BuiltinVal != null ? ApplyBuiltin(NoteEnv!, f, args) : Apply(f, args);
         if (r.IsErr) return r;
         if (!r.IsNIL) return null;
-        return Builtins.SysErr("intr");
+        return Limits.Interrupted(Builtins.SysErr("intr"));
     }
 
     // A built-in called: an exception it throws comes back as an error value (but exit's)

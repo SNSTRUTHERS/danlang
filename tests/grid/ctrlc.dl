@@ -1,0 +1,15 @@
+; ctrlc.dl - Ctrl-C in a closed scope, which try there can't put off (tests/grid/ctrlc.ps1 runs this, and sends one a second)
+;   Each line shown is what the run then on gave: it's stopped at the first Ctrl-C it's sent, and the program goes on
+(def {names} {while try + def fn list if})
+(def {go} (fexpr {name x} {do (print (+ (eval name) " starts")) (print (list (eval name) (try (eval x) {list &err &code})))}))
+(def {page} (new-scope names))
+(go "caught" (page {(while T (try (while T 1)))}))
+(go "timed" ((new-scope names #({{:ms 60000}})) {(while T (try (while T 1)))}))
+(def {inner} (new-scope (join {{in (fn {} {page {(while T 1)}})}} names)))
+(go "nested" (inner {(while T (try (in)))}))
+(print (page {(+ 1 2)}))
+; ... the program's own try can, as ever
+(def {n} 0)
+(print "program starts")
+(while (< n 2) (def {n} (+ n 1)) (try (while T 1)))
+(print (list "program" n))

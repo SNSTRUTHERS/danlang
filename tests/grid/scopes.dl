@@ -111,6 +111,13 @@
 (check (quickly ((spacey) {(def {l} (range 1000)) (while T (def {l} (join l l)))})) full-up)
 (check (quickly ((spacey) {(def {s} "0123456789") (while T (def {s} (str-join [s s])))})) full-up)
 (check ((spacey) {(def {n} 0) (while (< n 10000) (def {k} (range 1000)) (def {n} (+ n 1))) n}) 10000)    ; (garbage isn't counted)
+; ... in kilobytes, and the smaller of the two if both are given
+(def {small} (new-scope names #({{:library T} {:kb 32768}})))
+(check (quickly (small {(def {l} (range 1000)) (while T (def {l} (join l l)))})) {T {"Out of memory: more than 32768 KB" :nomem}})
+(def {both} (new-scope names #({{:mb 64} {:kb 32768}})))
+(check (quickly (both {(def {l} (range 1000)) (while T (def {l} (join l l)))})) {T {"Out of memory: more than 32768 KB" :nomem}})
+(check-error (new-scope {+} #({{:kb 0}})) "'new-scope': :kb is a number from 1 to 1000000")
+(check-error (new-scope {+} #({{:mb "x"}})) "'new-scope': :mb is a number from 1 to 1000000")
 
 ; ... inside one long call too: a value printed, compared or copied, and text read, that would never end
 (def {twice} (timed {(def {l} {1}) (dotimes {i 60} (def {l} [l l])) (def {m} {1}) (dotimes {i 60} (def {m} [m m])) NIL}))

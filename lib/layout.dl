@@ -33,15 +33,17 @@
 (def {layout.most-pictures} 20000)      ; (the rows of all a page's pictures: past that, the content of one more)
 (def {layout.hard} (to-str (code-char 1)))      ; (a space that no line ends at)
 
-; ---- Styles.  What's passed inwards, ctx: {attributes ink paper mark align innermost}, the last NIL without :pictures, and ""
-; where there's no such element
+; ---- Styles.  What's passed inwards, ctx: {attributes ink paper mark align innermost list?}, the innermost NIL without
+; :pictures, and "" where there's no such element; list?: it's in a block with marks
 
 (fun {layout.within ctx is mark align own} {do
   =({had text} (fst ctx) (hash-get is :text))
   =(attrs (if text (do
     =(from (if (fst text) NIL had))
     (filter (fn {a} {or (elem? a from) (elem? a (snd text))}) looks.text)) had))
-  [attrs (or (hash-get is :ink) (snd ctx)) (or (hash-get is :paper) (thd ctx)) (or mark (nth 3 ctx)) align (or own (nth 5 ctx))]})
+  [attrs (or (hash-get is :ink) (snd ctx)) (or (hash-get is :paper) (thd ctx)) (or mark (nth 3 ctx)) align (or own (nth 5 ctx)) (or (nth 6 ctx) (layout.list? is))]})
+; Is a look a list's?
+(fun {layout.list? is} {do =(marks (hash-get is :marks)) (and marks (neq marks :none))})
 (fun {layout.style ctx} {take 3 ctx})
 ; An element's id, if it's what's innermost there: its own, for a program that asks
 (fun {layout.own st id} {if (and id ((st :page) :pictures) (not (starts-with? (idml.name-of id) "auto-"))) id NIL})
@@ -297,6 +299,7 @@
   =({place? align measure} (and mark (eq (fst mark) :place)) (or (hash-get is :align) (if (eq name :p) (nth 4 ctx) NIL)) (st :measure))
   =(inside (layout.within ctx is (if place? NIL mark) align (layout.own st (layout.id x))))
   =({space pad} (or (hash-get is :space) (if (eq name :hr) [1 0] [0 0])) (or (hash-get is :pad) {0 0}))
+  (if (and (nth 6 ctx) (layout.list? is)) =(space [0 (snd space)]))        ; (a list in a list goes on from the line above it)
   =({room want} (max 1 (- width (* 2 (snd space)))) (hash-get is :width))
   =(outer (cond {(or measure (nil? want)) room} {(num? want) (min want room)} {T (max 1 (div (* room (fst want)) (snd want)))}))
   =(inner (max 1 (- outer (* 2 (snd pad)) (layout.edge-columns is))))
@@ -387,7 +390,7 @@
 (fun {layout.make page width numbered} {do
   =(st #([[:page page] [:numbers #()] [:seen NIL] [:numbered numbered] [:measure NIL] [:pictured 0]
     [:states (join (if (< width layout.narrow) [:narrow] NIL) (if (page :plain) [:plain] NIL))]]))
-  =(blocks (map (fn {e} {layout.entry st e [NIL "ink" "paper" NIL NIL (if (page :pictures) "" NIL)] (max 1 width)}) (layout.entries st (page :items) T)))
+  =(blocks (map (fn {e} {layout.entry st e [NIL "ink" "paper" NIL NIL (if (page :pictures) "" NIL) NIL] (max 1 width)}) (layout.entries st (page :items) T)))
   =({rows places first pictures at} NIL #() #() NIL 0)
   (each {row (layout.stack blocks)} (do
     =(out NIL)

@@ -35,7 +35,9 @@
 (check (seen "~quote{a\n\nb}" 9) {"| a" "|" "| b"})
 (check (seen "~list{~item{a b c}~item{d}}" 5) {"* a b" "  c" "* d"})
 (check (seen (str-join ["~steps{" (str-repeat "~item{x}" 10) "}"]) 9) {" 1. x" " 2. x" " 3. x" " 4. x" " 5. x" " 6. x" " 7. x" " 8. x" " 9. x" "10. x"})
-(check (seen "~list{~item{a ~list{~item{b}}}}" 9) {"* a" "" "  * b"})
+(check (seen "~list{~item{a ~list{~item{b}}}}" 9) {"* a" "  * b"})             ; (no room round a list that's in a list)
+(check (seen "a~list{~item{b~list{~item{c}}d}~item{e}}f" 9) {"a" "" "* b" "  * c" "  d" "* e" "" "f"})
+(check (seen "~list{~item{~p{a}~list{~item{b}}}}" 9) {"* a" "" "  * b"})     ; (the paragraph's)
 (check (seen "a~hr()b" 4) {"a" "" "----" "" "b"})
 
 ; ---- Tables: columns as wide as they need, or as there's room for
